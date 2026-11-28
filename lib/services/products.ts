@@ -1,14 +1,14 @@
 import * as db from '../db';
 import { eq, ilike, or, type Where } from '../store';
 import { httpError, now, pick, round2, toNumber } from '../utils';
-import type { Product, ProductOptionGroup } from '../types';
+import type { Product, ProductOptionGroup, ProductSaleVariant } from '../types';
 
 /**
  * Ürün kataloğu: sipariş formunda satır eklerken buradan seçilir; ad ve fiyat satıra kopyalanır.
  * options (varyasyon grupları) DB'de options_json olarak saklanır; string listeler eski şemadan uyumluluk için desteklenir.
  */
 
-const FIELDS = ['name', 'price', 'units_per_package', 'unit_price', 'unit_name', 'package_name', 'description', 'image', 'desi', 'options', 'active', 'sort_order', 'sku', 'inventory_enabled', 'low_stock_threshold'] as const;
+const FIELDS = ['name', 'price', 'units_per_package', 'unit_price', 'unit_name', 'package_name', 'description', 'image', 'desi', 'options', 'sale_variants', 'active', 'sort_order', 'sku', 'inventory_enabled', 'low_stock_threshold'] as const;
 const MAX_OPTION_GROUPS = 10;
 const MAX_OPTION_VALUES = 100;
 const validId = (id: number | string) => Number.isInteger(Number(id)) && Number(id) > 0;
@@ -48,7 +48,16 @@ export function parseProductOptions(input: unknown): ProductOptionGroup[] {
     if (!name || groups.some((group) => group.name.toLocaleLowerCase('tr') === name.toLocaleLowerCase('tr'))) continue;
     const values = legacyValues(item.values).slice(0, Math.max(0, MAX_OPTION_VALUES - totalValues));
     if (!values.length) continue;
-    groups.push({ name, values });
+    const rawAdjustments = item.price_adjustments && typeof item.price_adjustments === 'object' && !Array.isArray(item.price_adjustments)
+      ? item.price_adjustments as Record<string, unknown> : {};
+    const priceAdjustments: Record<string, number> = {};
+    for (const value of values) {
+      const sourceKey = Object.keys(rawAdjustments).find((key) => key.toLocaleLowerCase('tr') === value.toLocaleLowerCase('tr'));
+      if (!sourceKey) continue;
+      const adjustment = toNumber(rawAdjustments[sourceKey]);
+      if (adjustment != null && Number.isFinite(adjustment) && adjustment > 0) priceAdjustments[value] = round2(adjustment);
+    }
+    groups.push({ name, values, ...(Object.keys(priceAdjustments).length ? { price_adjustments: priceAdjustments } : {}) });
     totalValues += values.length;
     if (totalValues >= MAX_OPTION_VALUES) break;
   }
@@ -59,7 +68,12 @@ function hydrate<T extends Record<string, unknown>>(row: T | null): Product | nu
   if (!row) return null;
   let options: ProductOptionGroup[] = [];
   try { options = parseProductOptions(JSON.parse((row.options_json as string) || '[]')); } catch { options = []; }
-  const { options_json: _oj, ...rest } = row;
+  let saleVariants: ProductSaleVariant[] = [];
+  try {
+    const raw = JSON.parse((row.sale_variants_json as string) || '[]');
+    if (Array.isArray(raw)) saleVariants = raw.filter((v): v is ProductSaleVariant => Boolean(v && typeof v === 'object' && String(v.key || '').trim() && String(v.label || '').trim() && Number(v.price) >= 0 && Number(v.units_per_package) > 0));
+  } catch { saleVariants = []; }
+  const { options_json: _oj, sale_variants_json: _svj, ...rest } = row;
   const unitsPerPackage = Math.max(1, Number(rest.units_per_package) || 1);
   const packagePriceValue = rest.price == null ? null : Number(rest.price);
   const unitPrice = rest.unit_price == null
@@ -78,6 +92,7 @@ function hydrate<T extends Record<string, unknown>>(row: T | null): Product | nu
     stock_reserved: Math.max(0, Number(rest.stock_reserved) || 0),
     low_stock_threshold: Math.max(0, Number(rest.low_stock_threshold) || 0),
     options,
+    sale_variants: saleVariants,
   };
 }
 
@@ -120,7 +135,41 @@ function clean(data: unknown): Record<string, unknown> {
     if (!v) throw httpError(400, 'Satış birimi adı gerekli');
     out.package_name = v;
   }
-  if ('options' in d) out.options_json = JSON.stringify(parseProductOptions(d.options));
+  if ('options' in d) {
+    if (Array.isArray(d.options)) {
+      for (const rawGroup of d.options) {
+        if (!rawGroup || typeof rawGroup !== 'object' || Array.isArray(rawGroup)) continue;
+        const group = rawGroup as Record<string, unknown>;
+        const values = Array.isArray(group.values) ? group.values.map((value) => String(value).trim().toLocaleLowerCase('tr')) : [];
+        const adjustments = group.price_adjustments && typeof group.price_adjustments === 'object' && !Array.isArray(group.price_adjustments)
+          ? group.price_adjustments as Record<string, unknown> : {};
+        for (const [value, rawAdjustment] of Object.entries(adjustments)) {
+          if (!values.includes(value.trim().toLocaleLowerCase('tr')) || String(rawAdjustment ?? '').trim() === '') continue;
+          const adjustment = toNumber(rawAdjustment);
+          if (adjustment == null || !Number.isFinite(adjustment) || adjustment < 0) throw httpError(400, `"${value}" varyasyonu için ek ücret geçersiz`);
+        }
+      }
+    }
+    out.options_json = JSON.stringify(parseProductOptions(d.options));
+  }
+  if ('sale_variants' in d) {
+    if (!Array.isArray(d.sale_variants) || d.sale_variants.length > 500) throw httpError(400, 'Satış seçenekleri geçersiz');
+    const variants: ProductSaleVariant[] = [];
+    for (const raw of d.sale_variants as unknown[]) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const item = raw as Record<string, unknown>;
+      const key = String(item.key || '').trim().slice(0, 80);
+      const label = String(item.label || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      const price = toNumber(item.price);
+      const units = toNumber(item.units_per_package);
+      const packageName = String(item.package_name || '').replace(/\s+/g, ' ').trim().slice(0, 24);
+      const sku = String(item.sku || '').replace(/\s+/g, '').slice(0, 64);
+      if (!key || !label || price == null || Number.isNaN(price) || price < 0 || units == null || Number.isNaN(units) || !Number.isInteger(units) || units < 1 || units > 100000 || !packageName) throw httpError(400, 'Her satış seçeneğinde ad, geçerli fiyat, paket miktarı ve satış birimi olmalı');
+      if (variants.some((v) => v.key === key || v.label.toLocaleLowerCase('tr') === label.toLocaleLowerCase('tr'))) throw httpError(400, 'Satış seçeneği kimlikleri ve adları benzersiz olmalı');
+      variants.push({ key, label, price: round2(price), units_per_package: units, package_name: packageName, sku });
+    }
+    out.sale_variants_json = JSON.stringify(variants);
+  }
   if ('sku' in d) out.sku = String(d.sku || '').replace(/\s+/g, '').slice(0, 64);
   if ('inventory_enabled' in d) out.inventory_enabled = d.inventory_enabled === false || d.inventory_enabled === 0 || d.inventory_enabled === '0' ? 0 : 1;
   if ('low_stock_threshold' in d) {
@@ -155,14 +204,15 @@ export async function create(data: unknown): Promise<Product> {
   const c = clean(data);
   if (!c.name) throw httpError(400, 'Ürün adı gerekli');
   const t = now();
+  const sortOrder = 'sort_order' in c ? c.sort_order : Math.max(-1, ...(await db.selectAll<{ sort_order: number }>({ table: 'products', columns: ['sort_order'] })).map((product) => Number(product.sort_order) || 0)) + 1;
   const unitsPerPackage = Number(c.units_per_package ?? 1);
   const unitPrice = c.unit_price == null ? null : Number(c.unit_price);
   const price = unitPrice != null ? packagePrice(unitPrice, unitsPerPackage) : c.price ?? null;
   const row = await db.store().insert<Record<string, unknown>>('products', {
     name: c.name, price, units_per_package: unitsPerPackage, unit_price: unitPrice,
     unit_name: c.unit_name ?? 'adet', package_name: c.package_name ?? (unitsPerPackage > 1 ? 'paket' : 'adet'),
-    description: c.description ?? '', image: c.image ?? '', desi: c.desi ?? 0, options_json: c.options_json ?? '[]',
-    active: c.active ?? 1, sort_order: c.sort_order ?? 0, sku: c.sku ?? '', inventory_enabled: c.inventory_enabled ?? 0,
+    description: c.description ?? '', image: c.image ?? '', desi: c.desi ?? 0, options_json: c.options_json ?? '[]', sale_variants_json: c.sale_variants_json ?? '[]',
+    active: c.active ?? 1, sort_order: sortOrder, sku: c.sku ?? '', inventory_enabled: c.inventory_enabled ?? 0,
     stock_on_hand: 0, stock_reserved: 0, low_stock_threshold: c.low_stock_threshold ?? 0, created_at: t, updated_at: t,
   });
   return hydrate(row)!;
@@ -189,6 +239,20 @@ export async function update(id: number | string, data: unknown): Promise<Produc
   }
   const rows = await db.store().update<Record<string, unknown>>('products', [eq('id', existing.id)], { ...c, updated_at: now() });
   return hydrate(rows[0] || null) || (await get(id))!;
+}
+
+/** Ürün kataloğundaki sıralamayı, verilen tam ürün listesine göre kaydeder. */
+export async function reorder(input: unknown): Promise<Product[]> {
+  if (!Array.isArray(input)) throw httpError(400, 'Ürün sıralaması geçersiz');
+  const ids = input.map(Number);
+  if (ids.some((id) => !Number.isInteger(id) || id < 1) || new Set(ids).size !== ids.length) throw httpError(400, 'Ürün sıralaması geçersiz');
+  const current = await db.selectAll<{ id: number }>({ table: 'products', columns: ['id'] });
+  if (ids.length !== current.length || ids.some((id) => !current.some((product) => Number(product.id) === id))) {
+    throw httpError(400, 'Sıralama güncel ürün listesini içermeli');
+  }
+  const updatedAt = now();
+  await Promise.all(ids.map((id, sortOrder) => db.store().update('products', [eq('id', id)], { sort_order: sortOrder, updated_at: updatedAt })));
+  return list();
 }
 
 /** Siler. Eski siparişlerdeki satırlar etkilenmez (ad, fiyat ve seçenek satırda saklıdır). */

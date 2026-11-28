@@ -60,6 +60,15 @@ export function normalizeLines(input: unknown): OrderLine[] {
     line.unit_price = unitPrice == null ? null : round2(unitPrice);
     const variant = String(raw.variant ?? '').replace(/\s+/g, ' ').trim().slice(0, 240);
     if (variant) line.variant = variant;
+    const saleVariantKey = String(raw.sale_variant_key ?? '').trim().slice(0, 80);
+    const saleVariantLabel = String(raw.sale_variant_label ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const saleVariantSku = String(raw.sale_variant_sku ?? '').replace(/\s+/g, '').slice(0, 64);
+    const variantSurcharge = toNumber(raw.variant_surcharge ?? 0);
+    if (variantSurcharge == null || Number.isNaN(variantSurcharge) || variantSurcharge < 0 || variantSurcharge > 100000000) throw httpError(400, `"${name}" için varyasyon ek ücreti geçersiz`);
+    if (saleVariantKey) line.sale_variant_key = saleVariantKey;
+    if (saleVariantLabel) line.sale_variant_label = saleVariantLabel;
+    if (saleVariantSku) line.sale_variant_sku = saleVariantSku;
+    if (variantSurcharge > 0) line.variant_surcharge = round2(variantSurcharge);
     out.push(line);
   }
   return out;
@@ -69,7 +78,7 @@ export const linesSummary = (lines: OrderLine[]) => lines.map((l) => {
   const packageName = l.package_name || 'adet';
   const unitsPerPackage = l.units_per_package || 1;
   const packageDetails = unitsPerPackage > 1 ? ` (${l.qty * unitsPerPackage} ${l.unit_name || 'adet'})` : '';
-  return `${l.qty} ${packageName}${packageDetails} ${l.name}${l.variant ? ` (${l.variant})` : ''}`;
+  return `${l.qty} ${packageName}${packageDetails} ${l.name}${l.variant ? ` (${l.variant})` : ''}${l.sale_variant_label ? ` [${l.sale_variant_label}]` : ''}${l.variant_surcharge ? ` (+${l.variant_surcharge} ₺ varyasyon ek ücreti)` : ''}`;
 }).join(', ');
 
 export function calcTotals(lines: OrderLine[], shippingFee: number, taxRate = 0, discountType: 'percent' | 'amount' = 'percent', discountValue = 0) {

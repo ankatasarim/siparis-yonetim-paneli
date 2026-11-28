@@ -3,6 +3,7 @@ import { Suspense, type ReactNode } from 'react';
 import './globals.css';
 import { ToastProvider } from '@/components/Toast';
 import { NavProgress } from '@/components/NavProgress';
+import { TableSortEnhancer } from '@/components/TableSortEnhancer';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,6 +17,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="tr">
       <body>
         <Suspense fallback={null}><NavProgress /></Suspense>
+        <TableSortEnhancer />
         <ToastProvider>{children}</ToastProvider>
       </body>
     </html>

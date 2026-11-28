@@ -14,13 +14,13 @@ import { money } from '@/lib/format';
 import { formatTurkishPhone } from '@/lib/phone';
 import type { Customer, CustomerRow, OrderFull, OrderLine, OrderSource, PaymentStatus, Product, ProductOptionGroup, ShippingPayer } from '@/lib/types';
 
-interface LineDraft { name: string; qty: string; unit_qty: string; price: string; product_id?: number | null; variant: string; units_per_package?: number; unit_name?: string; package_name?: string; unit_price: string }
+interface LineDraft { name: string; qty: string; unit_qty: string; price: string; product_id?: number | null; variant: string; sale_variant_key: string; sale_variant_label: string; sale_variant_sku: string; variant_surcharge: number; units_per_package?: number; unit_name?: string; package_name?: string; unit_price: string }
 const toDraft = (l: OrderLine): LineDraft => {
   const unitsPerPackage = l.units_per_package || 1;
   const unitPrice = l.unit_price ?? (l.price != null ? l.price / unitsPerPackage : null);
-  return { name: l.name, qty: fmtQty(l.qty), unit_qty: fmtQty(l.qty * unitsPerPackage), price: fmtPrice(l.price), product_id: l.product_id ?? null, variant: l.variant || '', units_per_package: unitsPerPackage, unit_name: l.unit_name || 'adet', package_name: l.package_name || 'adet', unit_price: fmtPrice(unitPrice) };
+  return { name: l.name, qty: fmtQty(l.qty), unit_qty: fmtQty(l.qty * unitsPerPackage), price: fmtPrice(l.price), product_id: l.product_id ?? null, variant: l.variant || '', sale_variant_key: l.sale_variant_key || '', sale_variant_label: l.sale_variant_label || '', sale_variant_sku: l.sale_variant_sku || '', variant_surcharge: l.variant_surcharge || 0, units_per_package: unitsPerPackage, unit_name: l.unit_name || 'adet', package_name: l.package_name || 'adet', unit_price: fmtPrice(unitPrice) };
 };
-const emptyLine = (name = ''): LineDraft => ({ name, qty: '1', unit_qty: '1', price: '', product_id: null, variant: '', units_per_package: 1, unit_name: 'adet', package_name: 'adet', unit_price: '' });
+const emptyLine = (name = ''): LineDraft => ({ name, qty: '1', unit_qty: '1', price: '', product_id: null, variant: '', sale_variant_key: '', sale_variant_label: '', sale_variant_sku: '', variant_surcharge: 0, units_per_package: 1, unit_name: 'adet', package_name: 'adet', unit_price: '' });
 const norm = (s: string | null | undefined) => (s || '').toLocaleLowerCase('tr');
 const num = (v: string) => { const n = Number(String(v).replace(',', '.')); return Number.isFinite(n) ? n : 0; };
 /** Fiyatı Türkçe ondalık ayraçla gösterir (62.5 → 62,5); num() geri çevirir. */
@@ -36,6 +36,7 @@ const formatVariant = (groups: ProductOptionGroup[], selected: Record<string, st
   .filter((group) => selected[group.name])
   .map((group) => `${group.name}: ${selected[group.name]}`)
   .join(' · ');
+const optionSurcharge = (groups: ProductOptionGroup[], selected: Record<string, string>) => Math.round(groups.reduce((sum, group) => sum + (Number(group.price_adjustments?.[selected[group.name]]) || 0), 0) * 100) / 100;
 
 export function OrderForm({ order, customer, prefillText }: { order?: OrderFull; customer?: Customer | null; prefillText?: string }) {
   const router = useRouter();
@@ -126,11 +127,13 @@ export function OrderForm({ order, customer, prefillText }: { order?: OrderFull;
     const p = l.product_id ? products.find((x) => x.id === l.product_id) : null;
     return p?.options || [];
   };
+  const saleVariantsFor = (l: LineDraft) => l.product_id ? products.find((x) => x.id === l.product_id)?.sale_variants || [] : [];
+  const selectedOptionsFor = (l: LineDraft, groups = optionGroupsFor(l)) => Object.fromEntries(groups.map((group) => [group.name, variantValue(l.variant, group, groups)]));
   const suggestionsFor = (text: string) => { const t = norm(text.trim()); return (t ? products.filter((p) => norm(p.name).includes(t) || norm(p.description).includes(t)) : products).slice(0, 8); };
   const pickProduct = (i: number, p: Product) => {
     const size = p.units_per_package || 1;
     const qty = num(lines[i].qty) || 1;
-    setLine(i, { name: p.name, qty: fmtQty(qty), unit_qty: fmtQty(qty * size), price: fmtPrice(p.price), product_id: p.id, variant: '', units_per_package: size, unit_name: p.unit_name || 'adet', package_name: p.package_name || 'adet', unit_price: fmtPrice(p.unit_price) });
+    setLine(i, { name: p.name, qty: fmtQty(qty), unit_qty: fmtQty(qty * size), price: fmtPrice(p.price), product_id: p.id, variant: '', sale_variant_key: '', sale_variant_label: '', sale_variant_sku: '', variant_surcharge: 0, units_per_package: size, unit_name: p.unit_name || 'adet', package_name: p.package_name || 'adet', unit_price: fmtPrice(p.unit_price) });
     setOpenSug(null);
   };
 
@@ -139,7 +142,7 @@ export function OrderForm({ order, customer, prefillText }: { order?: OrderFull;
     if (!validLines.length) return toast('En az bir ürün girin', 'err');
     const incompleteVariant = validLines.find((l) => {
       const groups = optionGroupsFor(l);
-      return groups.some((group) => !variantValue(l.variant, group, groups));
+      return groups.some((group) => !variantValue(l.variant, group, groups)) || (saleVariantsFor(l).length > 0 && !saleVariantsFor(l).some((variant) => variant.key === l.sale_variant_key));
     });
     if (incompleteVariant) return toast(`"${incompleteVariant.name.trim()}" için tüm ürün varyasyonlarını seçin`, 'err');
     if (!cust.name.trim() && !custId) return toast('Müşteri adı gerekli', 'err');
@@ -159,7 +162,7 @@ export function OrderForm({ order, customer, prefillText }: { order?: OrderFull;
       // Mevcut müşteri kontrolü başarısız olsa bile normal akış devam eder.
     }
     const payload = {
-      customer: cust, lines: validLines.map((l) => ({ name: l.name.trim(), qty: num(l.qty) || 1, price: l.price.trim() === '' ? null : num(l.price), product_id: l.product_id ?? null, variant: l.variant.trim() || null, units_per_package: l.units_per_package || 1, unit_name: l.unit_name || 'adet', package_name: l.package_name || 'adet', unit_price: l.unit_price.trim() === '' ? null : num(l.unit_price) })),
+      customer: cust, lines: validLines.map((l) => ({ name: l.name.trim(), qty: num(l.qty) || 1, price: l.price.trim() === '' ? null : num(l.price), product_id: l.product_id ?? null, variant: l.variant.trim() || null, sale_variant_key: l.sale_variant_key || null, sale_variant_label: l.sale_variant_label || null, sale_variant_sku: l.sale_variant_sku || null, variant_surcharge: l.variant_surcharge, units_per_package: l.units_per_package || 1, unit_name: l.unit_name || 'adet', package_name: l.package_name || 'adet', unit_price: l.unit_price.trim() === '' ? null : num(l.unit_price) })),
       notes: f.notes, labels: f.labels, desi: f.desi, package_count: f.package_count, tax_rate: num(f.tax_rate), shipping_payer: f.shipping_payer, shipping_fee: f.shipping_fee,
       discount_type: f.discount_type, discount_value: discountInput,
       payment_status: f.payment_status, payment_method: f.payment_method, source: f.source,
@@ -229,6 +232,7 @@ export function OrderForm({ order, customer, prefillText }: { order?: OrderFull;
             <div className="divide-y divide-neutral-100">
               {lines.map((l, i) => {
                 const optionGroups = optionGroupsFor(l);
+                const saleVariants = saleVariantsFor(l);
                 const sugs = openSug === i ? suggestionsFor(l.name) : [];
                 return (
                   <div key={i} className="px-4 py-3">
@@ -236,7 +240,7 @@ export function OrderForm({ order, customer, prefillText }: { order?: OrderFull;
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <div className="relative min-w-0 flex-1">
-                          <input value={l.name} onChange={(e) => { setLine(i, { name: e.target.value, product_id: null, variant: '', units_per_package: 1, unit_name: 'adet', package_name: 'adet', unit_price: '', unit_qty: l.qty }); setOpenSug(i); }} onFocus={() => setOpenSug(i)} onBlur={() => setTimeout(() => setOpenSug((v) => (v === i ? null : v)), 150)}
+                          <input value={l.name} onChange={(e) => { setLine(i, { name: e.target.value, product_id: null, variant: '', sale_variant_key: '', sale_variant_label: '', sale_variant_sku: '', units_per_package: 1, unit_name: 'adet', package_name: 'adet', unit_price: '', unit_qty: l.qty }); setOpenSug(i); }} onFocus={() => setOpenSug(i)} onBlur={() => setTimeout(() => setOpenSug((v) => (v === i ? null : v)), 150)}
                             placeholder={products.length ? 'Ürün adı yazın veya listeden seçin' : 'Örn: İsimli kolye (gümüş)'} className={`input ${l.product_id ? 'pr-8' : ''}`} autoComplete="off" autoFocus={i === focusIdx} />
                           {l.product_id != null && <Check className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-emerald-500" aria-label="Katalogdan seçildi" />}
                           {sugs.length > 0 && (
@@ -248,7 +252,7 @@ export function OrderForm({ order, customer, prefillText }: { order?: OrderFull;
                                 <span className="block truncate font-medium">{p.name}</span>
                                 {p.options?.length > 0 ? <span className="block truncate text-xs text-primary-text">{p.options.map((group) => `${group.name} (${group.values.length})`).join(' · ')}</span> : p.description ? <span className="block truncate text-xs text-neutral-500">{p.description}</span> : null}
                               </span>
-                              <span className="shrink-0 text-right font-medium text-neutral-700">{p.price != null ? money(p.price) : '—'}{p.units_per_package > 1 && <span className="block text-[10px] font-normal text-neutral-500">{p.unit_price != null ? `${money(p.unit_price)} / ${p.unit_name}` : ''} · {p.units_per_package} {p.unit_name}/{p.package_name}</span>}</span>
+                              <span className="shrink-0 text-right font-medium text-neutral-700">{p.sale_variants?.length ? <span className="block max-w-36 truncate text-xs">{p.sale_variants.slice(0, 2).map((variant) => `${variant.label}: ${money(variant.price)}`).join(' · ')}</span> : p.price != null ? money(p.price) : '—'}{!p.sale_variants?.length && p.units_per_package > 1 && <span className="block text-[10px] font-normal text-neutral-500">{p.unit_price != null ? `${money(p.unit_price)} / ${p.unit_name}` : ''} · {p.units_per_package} {p.unit_name}/{p.package_name}</span>}</span>
                             </button>
                           ))}
                             </div>
@@ -256,24 +260,45 @@ export function OrderForm({ order, customer, prefillText }: { order?: OrderFull;
                         </div>
                         <button type="button" onClick={() => removeLine(i)} className="shrink-0 rounded-md p-1.5 text-neutral-400 transition hover:bg-red-50 hover:text-red-600 sm:hidden" title="Satırı sil" aria-label="Satırı sil"><Trash2 className="h-4 w-4" /></button>
                       </div>
+                      {saleVariants.length > 0 && <label className="mt-2 block max-w-sm text-xs text-neutral-500">Satış biçimi / fiyat
+                        <select value={l.sale_variant_key} onChange={(e) => {
+                          const selected = saleVariants.find((variant) => variant.key === e.target.value);
+                          if (!selected) return setLine(i, { sale_variant_key: '', sale_variant_label: '', sale_variant_sku: '' });
+                          const qty = num(l.qty) || 1;
+                          const surcharge = optionSurcharge(optionGroups, selectedOptionsFor(l, optionGroups));
+                          const packagePrice = Math.round((selected.price + surcharge) * 100) / 100;
+                          const unitPrice = packagePrice / selected.units_per_package;
+                          setLine(i, { sale_variant_key: selected.key, sale_variant_label: selected.label, sale_variant_sku: selected.sku, variant_surcharge: surcharge, units_per_package: selected.units_per_package, package_name: selected.package_name, unit_qty: fmtQty(qty * selected.units_per_package), price: fmtPrice(packagePrice), unit_price: fmtPrice(unitPrice) });
+                        }} className={`input mt-1 ${l.sale_variant_key ? '' : 'border-amber-300 text-neutral-500'}`}>
+                          <option value="">Satış biçimi seçin…</option>
+                          {saleVariants.map((variant) => <option key={variant.key} value={variant.key}>{variant.label} · {money(variant.price)}</option>)}
+                        </select>
+                      </label>}
                       {optionGroups.length > 0 && <div className="mt-2 grid gap-2 sm:grid-cols-2">{optionGroups.map((group) => {
                         const selected = variantValue(l.variant, group, optionGroups);
                         return <label key={group.name} className="min-w-0 text-xs text-neutral-500">{group.name}<select value={selected} onChange={(e) => {
                           const selections = Object.fromEntries(optionGroups.map((item) => [item.name, item === group ? e.target.value : variantValue(l.variant, item, optionGroups)]));
-                          setLine(i, { variant: formatVariant(optionGroups, selections) });
+                          const surcharge = optionSurcharge(optionGroups, selections);
+                          const product = products.find((item) => item.id === l.product_id);
+                          const saleVariant = saleVariants.find((item) => item.key === l.sale_variant_key);
+                          const basePrice = saleVariant?.price ?? product?.price ?? Math.max(0, num(l.price) - (l.variant_surcharge || 0));
+                          const packagePrice = Math.round((basePrice + surcharge) * 100) / 100;
+                          const packageSize = saleVariant?.units_per_package ?? l.units_per_package ?? 1;
+                          setLine(i, { variant: formatVariant(optionGroups, selections), variant_surcharge: surcharge, price: fmtPrice(packagePrice), unit_price: fmtPrice(packagePrice / packageSize) });
                         }} aria-label={group.name} className={`input mt-1 ${selected ? '' : 'border-amber-300 text-neutral-500'}`}>
                           <option value="">{group.name} seçin…</option>
-                          {group.values.map((value) => <option key={value} value={value}>{value}</option>)}
+                          {group.values.map((value) => { const surcharge = group.price_adjustments?.[value] || 0; return <option key={value} value={value}>{value}{surcharge > 0 ? ` (+${money(surcharge)})` : ''}</option>; })}
                         </select></label>;
                       })}</div>}
+                      {l.variant_surcharge > 0 && <p className="mt-2 text-xs font-medium text-emerald-700">Seçenek ek ücreti: +{money(l.variant_surcharge)} / {l.package_name || 'satış birimi'}</p>}
                       {l.units_per_package && l.units_per_package > 1 && <p className="mt-1 text-xs text-neutral-500">1 {l.package_name || 'paket'} = {l.units_per_package} {l.unit_name || 'adet'}</p>}
                     </div>
                     <div className="mt-3 grid grid-cols-2 items-end gap-2 sm:grid-cols-[minmax(90px,1fr)_minmax(90px,1fr)_minmax(110px,1fr)_minmax(110px,1fr)_minmax(90px,1fr)_32px] sm:gap-3">
-                      <label className="min-w-0 text-xs text-neutral-500">Paket adedi
+                      <label className="min-w-0 text-xs text-neutral-500">Satış adedi ({l.package_name || 'adet'})
                         <div className="mt-1 flex items-stretch overflow-hidden rounded-md border border-neutral-300 bg-white">
-                          <button type="button" onClick={() => stepQty(i, -1)} className="px-2 text-neutral-500 transition hover:bg-neutral-50 hover:text-neutral-900" aria-label="Paket azalt"><Minus className="h-3.5 w-3.5" /></button>
+                          <button type="button" onClick={() => stepQty(i, -1)} className="px-2 text-neutral-500 transition hover:bg-neutral-50 hover:text-neutral-900" aria-label="Satış adedini azalt"><Minus className="h-3.5 w-3.5" /></button>
                           <input value={l.qty} onChange={(e) => setPackageQty(i, e.target.value)} inputMode="decimal" aria-label={l.package_name || 'Paket adedi'} className="min-w-0 w-full border-x border-neutral-300 py-2 text-center text-sm tabular-nums outline-none focus:bg-primary/5" />
-                          <button type="button" onClick={() => stepQty(i, 1)} className="px-2 text-neutral-500 transition hover:bg-neutral-50 hover:text-neutral-900" aria-label="Paket artır"><Plus className="h-3.5 w-3.5" /></button>
+                          <button type="button" onClick={() => stepQty(i, 1)} className="px-2 text-neutral-500 transition hover:bg-neutral-50 hover:text-neutral-900" aria-label="Satış adedini artır"><Plus className="h-3.5 w-3.5" /></button>
                         </div>
                       </label>
                       <label className="min-w-0 text-xs text-neutral-500">Toplam {l.unit_name || 'adet'}

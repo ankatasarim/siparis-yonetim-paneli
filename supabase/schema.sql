@@ -30,6 +30,7 @@ create table if not exists public.products (
   image text not null default '',
   desi double precision not null default 0,
   options_json text not null default '[]',
+    sale_variants_json text not null default '[]',
   active integer not null default 1,
   sort_order integer not null default 0,
   sku text not null default '',
@@ -46,6 +47,7 @@ alter table public.products add column if not exists units_per_package integer n
 alter table public.products add column if not exists unit_price double precision;
 alter table public.products add column if not exists unit_name text not null default 'adet';
 alter table public.products add column if not exists package_name text not null default 'adet';
+alter table public.products add column if not exists sale_variants_json text not null default '[]';
 alter table public.products add column if not exists sku text not null default '';
 alter table public.products add column if not exists inventory_enabled integer not null default 0;
 alter table public.products add column if not exists stock_on_hand double precision not null default 0;

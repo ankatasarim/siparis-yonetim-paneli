@@ -51,9 +51,17 @@ assert.deepEqual(parseProductOptions([{ name: 'Renk', values: ['Siyah', 'Beyaz']
   { name: 'Beden', values: ['S', 'M'] },
 ]);
 assert.deepEqual(parseProductOptions([{ name: 'Renk', values: ['Kırmızı', ' kırmızı '] }]), [{ name: 'Renk', values: ['Kırmızı'] }]);
+assert.deepEqual(parseProductOptions([{ name: 'Ölçü', values: ['10x25', '13x25'], price_adjustments: { '13x25': 5 } }]), [
+  { name: 'Ölçü', values: ['10x25', '13x25'], price_adjustments: { '13x25': 5 } },
+]);
 const packageLine = normalizeLines([{ name: 'Fırça', qty: 4, price: 62.5, units_per_package: 25, unit_price: 2.5, package_name: 'paket', unit_name: 'adet' }])[0];
 assert.equal(packageLine.qty * packageLine.units_per_package!, 100);
 assert.match(linesSummary([packageLine]), /4 paket \(100 adet\)/);
+const saleVariantLine = normalizeLines([{ name: 'Yapışkanlı jelatin', qty: 2, price: 63, product_id: 8, variant: 'Ölçü: 13x25', variant_surcharge: 5, sale_variant_key: 'jel-250', sale_variant_label: '250 gr', sale_variant_sku: 'JEL-250', units_per_package: 250, unit_name: 'gram', package_name: '250 gr' }])[0];
+assert.equal(saleVariantLine.qty * saleVariantLine.price!, 126);
+assert.equal(saleVariantLine.sale_variant_sku, 'JEL-250');
+assert.equal(saleVariantLine.variant_surcharge, 5);
+assert.match(linesSummary([saleVariantLine]), /250 gr.*\+5 ₺ varyasyon ek ücreti/);
 assert.equal(normalizeLines([{ name: 'Fırça', qty: 1.04, price: 62.5, units_per_package: 25 }])[0].qty, 1.04);
 assert.equal(fmtDay('2026-10-30T22:24:00.000Z'), '31 Eki 2026');
 assert.equal(fmtTime('2026-10-30T22:24:00.000Z'), '01:24');
@@ -190,6 +198,24 @@ async function testInventoryLifecycle() {
   assert.equal((await inventory.overview()).stock_rows.length, 0, 'an untouched stock screen should remain empty');
   const untrackedProduct = await productsService.create({ name: 'Yeni takip kapalı ürün' });
   assert.equal(untrackedProduct.inventory_enabled, 0, 'new products should default to stock tracking off');
+  const saleProduct = await productsService.create({ name: 'Yapışkanlı jelatin', unit_name: 'gram', options: [{ name: 'Ölçü', values: ['10x25', '13x25'], price_adjustments: { '13x25': 5 } }], sale_variants: [
+    { key: 'jel-1-adet', label: 'Adet', price: 2, units_per_package: 1, package_name: 'adet', sku: 'JEL-ADET' },
+    { key: 'jel-250', label: '250 gr', price: 58, units_per_package: 250, package_name: '250 gr', sku: 'JEL-250' },
+    { key: 'jel-500', label: '500 gr', price: 115, units_per_package: 500, package_name: '500 gr', sku: 'JEL-500' },
+    { key: 'jel-1000', label: '1000 gr', price: 230, units_per_package: 1000, package_name: '1 kg', sku: 'JEL-1000' },
+  ] });
+  assert.deepEqual(saleProduct.sale_variants.map((variant) => variant.price), [2, 58, 115, 230], 'sale variants should preserve independent catalog prices');
+  assert.equal((await productsService.get(saleProduct.id))?.sale_variants[1].units_per_package, 250, 'sale variants should persist their stock conversion');
+  assert.equal((await productsService.get(saleProduct.id))?.options[0].price_adjustments?.['13x25'], 5, 'option surcharges should persist with product option values');
+  const sortProduct = await productsService.create({ name: 'Sıralama testi' });
+  const productOrder = await productsService.list();
+  const reorderedProducts = [...productOrder].reverse();
+  await productsService.reorder(reorderedProducts.map((product) => product.id));
+  assert.deepEqual((await productsService.list()).map((product) => product.id), reorderedProducts.map((product) => product.id), 'manual product order should persist for order-form suggestions');
+  await assert.rejects(() => productsService.reorder([sortProduct.id]), /Sıralama güncel ürün listesini içermeli/);
+  const appendedProduct = await productsService.create({ name: 'Sondan eklenen ürün' });
+  assert.equal((await productsService.list()).at(-1)?.id, appendedProduct.id, 'new products should be appended instead of jumping to the top');
+  await assert.rejects(() => productsService.create({ name: 'Geçersiz ek ücret', options: [{ name: 'Ölçü', values: ['13x25'], price_adjustments: { '13x25': -1 } }] }), /ek ücret geçersiz/);
   const untrackedOrder = await store.insert<{ id: number }>('orders', {
     order_no: 990000, customer_id: 1, status: 'yeni', lines_json: JSON.stringify([{ name: untrackedProduct.name, product_id: untrackedProduct.id, qty: 1, units_per_package: 1 }]),
     created_at: new Date().toISOString(), updated_at: new Date().toISOString(),

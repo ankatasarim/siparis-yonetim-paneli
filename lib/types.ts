@@ -11,6 +11,18 @@ export type OrderSource = 'instagram' | 'whatsapp' | 'shopier';
 export interface ProductOptionGroup {
   name: string;
   values: string[];
+  /** Optional package-level surcharge keyed by the exact value label. */
+  price_adjustments?: Record<string, number>;
+}
+
+/** A sellable package/SKU with its own price and base-unit conversion. */
+export interface ProductSaleVariant {
+  key: string;
+  label: string;
+  price: number;
+  units_per_package: number;
+  package_name: string;
+  sku: string;
 }
 
 export interface OrderLine {
@@ -26,6 +38,12 @@ export interface OrderLine {
   unit_name?: string;
   package_name?: string;
   unit_price?: number | null;
+  /** Sale variant identity, label, and SKU copied from the catalog at order time. */
+  sale_variant_key?: string | null;
+  sale_variant_label?: string | null;
+  sale_variant_sku?: string | null;
+  /** Per-sale-unit surcharge captured from selected product options. */
+  variant_surcharge?: number;
 }
 
 export interface Product {
@@ -45,6 +63,8 @@ export interface Product {
   desi: number;
   /** Ürün varyasyon grupları (örn. Renk ve Boyut); DB'de options_json saklanır. */
   options: ProductOptionGroup[];
+  /** Explicit sale formats (e.g. 1 adet, 250 gr, 500 gr), persisted in sale_variants_json. */
+  sale_variants: ProductSaleVariant[];
   /** 1 = aktif (sipariş formunda önerilir), 0 = pasif */
   active: number;
   sort_order: number;
@@ -55,6 +75,10 @@ export interface Product {
   low_stock_threshold: number;
   created_at: string;
   updated_at: string;
+  /** Catalog sale-format identity and label, snapshotted for historical orders. */
+  sale_variant_key?: string | null;
+  sale_variant_label?: string | null;
+  sale_variant_sku?: string | null;
 }
 
 export interface InventoryMovement {
