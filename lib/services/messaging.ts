@@ -222,10 +222,23 @@ export async function listPending(): Promise<OutboxRow[]> {
 }
 
 // --- Otomatik tetikleyiciler (sipariş akışı). Kancalar sipariş servisince BEKLENEREK çalıştırılır.
-orders.hooks.status.set('messaging', async ({ order, to }) => {
+orders.hooks.status.delete('messaging');
+orders.hooks.statusBatch.set('messaging', async (changes) => {
   const flags = await getAutoFlags();
-  if (to === 'kargoya_verildi' && flags.auto_kargo_bildirimi) await sendOrderNotification(order, 'kargo_bildirimi');
-  if (to === 'teslim_edildi' && flags.auto_memnuniyet) await sendOrderNotification(order, 'memnuniyet');
+  const notifications = changes.flatMap(({ order, to }) => {
+    if (to === 'kargoya_verildi' && flags.auto_kargo_bildirimi) return [{ order, kind: 'kargo_bildirimi' }];
+    if (to === 'teslim_edildi' && flags.auto_memnuniyet) return [{ order, kind: 'memnuniyet' }];
+    return [];
+  });
+  let next = 0;
+  const workers = Array.from({ length: Math.min(4, notifications.length) }, async () => {
+    while (next < notifications.length) {
+      const item = notifications[next++];
+      try { await sendOrderNotification(item.order, item.kind); }
+      catch (error) { console.error('[mesaj] toplu durum bildirimi başarısız:', (error as Error).message); }
+    }
+  });
+  await Promise.all(workers);
 });
 
 orders.hooks.created.set('messaging', async (order) => {

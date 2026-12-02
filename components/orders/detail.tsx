@@ -35,7 +35,6 @@ export function ShipmentCard({ order }: {
   const [payer, setPayer] = useState<ShippingPayer>(order.shipping_payer || 'gonderici');
   const [fee, setFee] = useState(String(order.shipping_fee || 0));
   const [dims, setDims] = useState({ w: '', l: '', h: '' });
-  const closed = ['teslim_edildi', 'iade', 'iptal'].includes(order.status);
   const fields = () => ({ desi, package_count: pkg, shipping_payer: payer, shipping_fee: fee });
 
   const calc = () => {
@@ -46,23 +45,23 @@ export function ShipmentCard({ order }: {
 
   return (
     <div className="space-y-3">
-      <Field label="Desi"><input disabled={closed} value={desi} onChange={(e) => setDesi(e.target.value)} inputMode="decimal" className="input" /></Field>
-      {!closed && <Field label="Desi hesapla (cm)">
+      <Field label="Desi"><input value={desi} onChange={(e) => setDesi(e.target.value)} inputMode="decimal" className="input" /></Field>
+      <Field label="Desi hesapla (cm)">
         <div className="grid grid-cols-[1fr_1fr_1fr_auto] gap-1.5">
           <input placeholder="En" value={dims.w} onChange={(e) => setDims({ ...dims, w: e.target.value })} inputMode="decimal" className="input min-w-0 px-2" />
           <input placeholder="Boy" value={dims.l} onChange={(e) => setDims({ ...dims, l: e.target.value })} inputMode="decimal" className="input min-w-0 px-2" />
           <input placeholder="Yük." value={dims.h} onChange={(e) => setDims({ ...dims, h: e.target.value })} inputMode="decimal" className="input min-w-0 px-2" />
           <button onClick={calc} className="btn btn-sm">=</button>
         </div>
-      </Field>}
-      <Field label="Parça"><input disabled={closed} type="number" min={1} value={pkg} onChange={(e) => setPkg(e.target.value)} className="input" /></Field>
-      <Field label="Kargo ücreti (₺)"><input disabled={closed} value={fee} onChange={(e) => setFee(e.target.value)} inputMode="decimal" className="input" /></Field>
+      </Field>
+      <Field label="Parça"><input type="number" min={1} value={pkg} onChange={(e) => setPkg(e.target.value)} className="input" /></Field>
+      <Field label="Kargo ücreti (₺)"><input value={fee} onChange={(e) => setFee(e.target.value)} inputMode="decimal" className="input" /></Field>
       <Field label="Kargo ödemesi">
-        <select disabled={closed} value={payer} onChange={(e) => setPayer(e.target.value as ShippingPayer)} className="input">
+        <select value={payer} onChange={(e) => setPayer(e.target.value as ShippingPayer)} className="input">
           {(Object.keys(SHIPPING_PAYERS) as ShippingPayer[]).map((k) => <option key={k} value={k}>{SHIPPING_PAYERS[k]}</option>)}
         </select>
       </Field>
-      {!closed && <button disabled={busy} onClick={() => run(() => api.put(`/api/orders/${order.id}`, fields()), 'Kargo bilgileri kaydedildi')} className="btn btn-sm w-full">Kargo bilgilerini kaydet</button>}
+      <button disabled={busy} onClick={() => run(() => api.put(`/api/orders/${order.id}`, fields()), 'Kargo bilgileri kaydedildi')} className="btn btn-sm w-full">Kargo bilgilerini kaydet</button>
     </div>
   );
 }
@@ -107,7 +106,7 @@ export function PaymentCard({ id, payment_status, payment_method, total, closed 
       <div className="flex items-center justify-between"><PaymentPill status={payment_status} method={payment_method} /><span className="text-lg font-semibold">{money(total)}</span></div>
       <p className="text-sm text-neutral-600">{payment_method || <span className="text-neutral-400">Ödeme yöntemi girilmedi</span>}</p>
       {isAccountOrder && <p className="rounded-md bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800">Bu tutar müşterinin cari bakiyesine borç işlendi. Tahsilat durumunu ve tutarını <Link href="/cariler" className="font-medium underline">Cari Hesaplar</Link> ekranından kaydedin.</p>}
-      {!closed && !edit && !isAccountOrder && (
+      {!edit && !isAccountOrder && (
         <div className="flex flex-wrap gap-2">
           {payment_status !== 'alindi' && <button disabled={busy} onClick={() => run(() => api.post(`/api/orders/${id}/payment`, { payment_status: 'alindi', payment_method: payment_method || 'Havale / EFT' }), 'Ödeme alındı olarak işaretlendi')} className="btn btn-sm btn-primary"><Check className="h-3.5 w-3.5" />Ödeme alındı</button>}
           <button onClick={() => setEdit(true)} className="btn btn-sm"><Pencil className="h-3.5 w-3.5" />Düzenle</button>

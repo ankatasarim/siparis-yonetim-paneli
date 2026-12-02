@@ -13,17 +13,33 @@ import type { Customer, Dashboard, Order, OrderEvent, OrderFull, OrderLine, Orde
  * durum değişikliklerine bağlı işler (ör. müşteriye mesaj) burada BEKLENEREK çalıştırılır.
  * İsimle kayıt yapılır ki geliştirme modunda modül yeniden yüklenince çift kayıt olmasın. */
 export type StatusHook = (p: { order: OrderFull; from: OrderStatus; to: OrderStatus; by: string }) => Promise<void>;
+export type StatusBatchHook = (changes: Array<{ order: OrderFull; from: OrderStatus; to: OrderStatus; by: string }>) => Promise<void>;
 export type CreatedHook = (order: OrderFull) => Promise<void>;
 export type SatisfactionHook = (p: { order: OrderFull; verdict: Satisfaction; note?: string | null }) => Promise<void>;
-interface Hooks { status: Map<string, StatusHook>; created: Map<string, CreatedHook>; satisfaction: Map<string, SatisfactionHook> }
+interface Hooks { status: Map<string, StatusHook>; statusBatch: Map<string, StatusBatchHook>; created: Map<string, CreatedHook>; satisfaction: Map<string, SatisfactionHook> }
 const g = globalThis as unknown as { __ankaHooks?: Hooks };
-export const hooks: Hooks = g.__ankaHooks || (g.__ankaHooks = { status: new Map(), created: new Map(), satisfaction: new Map() });
+export const hooks: Hooks = {
+  status: g.__ankaHooks?.status || new Map(),
+  statusBatch: g.__ankaHooks?.statusBatch || new Map(),
+  created: g.__ankaHooks?.created || new Map(),
+  satisfaction: g.__ankaHooks?.satisfaction || new Map(),
+};
+g.__ankaHooks = hooks;
 
 async function fire(kind: keyof Hooks, payload: unknown) {
   for (const [name, fn] of hooks[kind]) {
     try { await (fn as (p: unknown) => Promise<void>)(payload); }
     catch (e) { console.error(`[kanca ${kind}/${name}]`, (e as Error).message); }
   }
+}
+
+async function fireStatusChanges(changes: Array<{ order: OrderFull; from: OrderStatus; to: OrderStatus; by: string }>) {
+  if (!changes.length) return;
+  for (const [name, fn] of hooks.statusBatch) {
+    try { await fn(changes); }
+    catch (e) { console.error(`[kanca statusBatch/${name}]`, (e as Error).message); }
+  }
+  for (const change of changes) await fire('status', change);
 }
 
 const EDITABLE = ['lines', 'notes', 'labels', 'tag', 'desi', 'package_count', 'tax_rate', 'shipping_payer', 'shipping_fee', 'discount_type', 'discount_value', 'payment_status', 'payment_method', 'source'] as const;
@@ -300,26 +316,71 @@ export async function list(opts: ListOpts = {}): Promise<{ rows: OrderRow[]; tot
     if (!validId(opts.customer_id)) return { rows: [], total: 0, page: 1, pageSize: 20, sumTotal: 0 };
     where.push(eq('customer_id', Number(opts.customer_id)));
   }
-  if (opts.q && String(opts.q).trim()) {
-    const q = String(opts.q).trim().replace(/^#/, '');
-    const like = `%${q}%`;
+  const searchTerm = opts.q && String(opts.q).trim() ? String(opts.q).trim().replace(/^#/, '') : '';
+  if (searchTerm && db.kind() !== 'supabase') {
+    const like = `%${searchTerm}%`;
     const conds: Cond[] = [ilike('items', like), ilike('dhl_tracking_no', like), ilike('shipping_tracking_no', like)];
-    if (/^\d+$/.test(q)) conds.push(eq('order_no', Number(q)));
+    if (/^\d+$/.test(searchTerm)) conds.push(eq('order_no', Number(searchTerm)));
     const { rows: cs } = await S().select<{ id: number }>({
-      table: 'customers', columns: ['id'], where: [or(['name', 'phone', 'email', 'ig_username'].map((c) => ilike(c, like)))], limit: 500,
+      table: 'customers', columns: ['id'], where: [or(['name', 'phone', 'email', 'ig_username'].map((c) => ilike(c, like)))],
     });
     if (cs.length) conds.push(isIn('customer_id', cs.map((c) => c.id)));
     where.push(or(conds));
   }
   const pageSize = Math.min(200, Math.max(1, Number(opts.pageSize) || 20));
   const page = Math.max(1, Number(opts.page) || 1);
-  const [result, matchingOrders] = await Promise.all([
-    S().select({ table: 'orders', where, order: [{ col: 'id', asc: false }], limit: pageSize, offset: (page - 1) * pageSize, count: true }),
-    opts.includeSumTotal ? db.selectAll<{ total: number | null }>({ table: 'orders', columns: ['total'], where }, 1000, 50000) : Promise.resolve([]),
+  const dateFromStart = dateFrom ? istanbulDayStart(dateFrom) : null;
+  const dateToExclusive = dateTo ? istanbulDayStart(shiftDateKey(dateTo, 1)) : null;
+  const filterArgs = {
+    p_status: opts.status && STATUSES[opts.status as OrderStatus] ? opts.status : null,
+    p_statuses: opts.statuses?.length ? opts.statuses : null,
+    p_payment_status: opts.payment_status && PAYMENT_STATUSES[opts.payment_status as PaymentStatus] ? opts.payment_status : null,
+    p_source: opts.source && Object.hasOwn(ORDER_SOURCES, opts.source) ? opts.source : null,
+    p_shipping_payer: opts.shipping_payer && Object.hasOwn(SHIPPING_PAYERS, opts.shipping_payer) ? opts.shipping_payer : null,
+    p_tag: opts.tag && Object.hasOwn(ORDER_TAGS, opts.tag) ? opts.tag : null,
+    p_date_from: dateFromStart,
+    p_date_to: dateToExclusive,
+    p_customer_id: opts.customer_id ? Number(opts.customer_id) : null,
+  };
+  const usesSearchRpc = Boolean(searchTerm) && db.kind() === 'supabase';
+  const searchPromise = usesSearchRpc
+    ? S().rpc<Array<{ total: number; order_ids: number[]; sum_total: number }>>('orders_search_page', {
+      ...filterArgs, p_q: searchTerm, p_page: page, p_page_size: pageSize,
+    })
+    : Promise.resolve(null);
+  const sumPromise = opts.includeSumTotal
+    ? db.kind() === 'supabase'
+      ? usesSearchRpc ? Promise.resolve(null) : S().rpc<number>('orders_sum_total', { ...filterArgs, p_q: null })
+      : db.selectAll<{ total: number | null }>({ table: 'orders', columns: ['total'], where }, 1000, 50000)
+    : Promise.resolve(null);
+  const listPromise = usesSearchRpc
+    ? Promise.resolve(null)
+    : S().select({ table: 'orders', where, order: [{ col: 'id', asc: false }], limit: pageSize, offset: (page - 1) * pageSize, count: true });
+  const [result, sumResult, searchResult] = await Promise.all([
+    listPromise,
+    sumPromise,
+    searchPromise,
   ]);
-  const { rows, count } = result;
-  const sumTotal = Math.round(matchingOrders.reduce((sum, order) => sum + (Number(order.total) || 0), 0) * 100) / 100;
-  return { rows: await attachCustomers(rows), total: count ?? rows.length, page, pageSize, sumTotal };
+  let rows: Row[];
+  let total: number;
+  let aggregatedTotal: number;
+  if (searchResult) {
+    const search = searchResult[0];
+    const ids = search?.order_ids || [];
+    rows = ids.length
+      ? (await S().select<Row>({ table: 'orders', where: [...where, isIn('id', ids)], order: [{ col: 'id', asc: false }], limit: pageSize })).rows
+      : [];
+    total = Number(search?.total) || 0;
+    aggregatedTotal = Number(search?.sum_total) || 0;
+  } else {
+    rows = result?.rows || [];
+    total = result?.count ?? rows.length;
+    aggregatedTotal = Array.isArray(sumResult)
+      ? sumResult.reduce((sum, order) => sum + (Number(order.total) || 0), 0)
+      : Number(sumResult) || 0;
+  }
+  const sumTotal = Math.round(aggregatedTotal * 100) / 100;
+  return { rows: await attachCustomers(rows), total, page, pageSize, sumTotal };
 }
 
 /** DHL toplu gönderi dosyası için siparişler + müşterileri (sipariş numarasına göre sıralı). */
@@ -415,9 +476,6 @@ export async function update(id: number | string, data: unknown): Promise<OrderF
   const existing = await getRaw(id);
   if (!existing) throw httpError(404, 'Sipariş bulunamadı');
   const f = cleanFields(data);
-  if ('lines_json' in f && ['kargoya_verildi', 'teslim_edildi'].includes(existing.status)) {
-    throw httpError(400, 'Kargoya verilen siparişin ürün satırları değiştirilemez; iade/değişim stok hareketi olarak kaydedilmelidir');
-  }
   const requestedMethod = String(f.payment_method ?? existing.payment_method ?? '').trim();
   const requestedStatus = f.payment_status ?? existing.payment_status;
   if (existing.payment_method === ACCOUNT_PAYMENT_METHOD && requestedMethod !== ACCOUNT_PAYMENT_METHOD) {
@@ -482,6 +540,7 @@ export async function remove(id: number | string): Promise<boolean> {
 }
 
 export async function setStatuses(ids: Array<number | string>, status: OrderStatus, opts: { note?: string; by?: string; force?: boolean } = {}): Promise<OrderFull[]> {
+  if (!STATUSES[status]) throw httpError(400, 'Geçersiz durum');
   const seen = new Set<string>();
   const uniqueIds: Array<number | string> = [];
   for (const id of ids) {
@@ -492,6 +551,68 @@ export async function setStatuses(ids: Array<number | string>, status: OrderStat
     }
   }
   if (!uniqueIds.length) return [];
+
+  // Supabase can update a whole selection in one statement. The database trigger keeps
+  // inventory changes transactional; events and account cleanup are batched separately.
+  if (db.kind() === 'supabase') {
+    const ids = uniqueIds.map(Number).filter((id) => Number.isInteger(id) && id > 0);
+    if (!ids.length) return [];
+    const by = opts.by || 'panel';
+    const transitions = await S().rpc<Array<{ id: number; from_status: OrderStatus; customer_id: number }>>('orders_bulk_set_status', {
+      p_ids: ids,
+      p_status: status,
+      p_note: opts.note || null,
+      p_by: by,
+      p_force: opts.force ?? true,
+    });
+    if (!transitions.length) return [];
+    const transitionOrder = new Map(transitions.map((row, index) => [row.id, index]));
+    const [orderRows, customerRows] = await Promise.all([
+      S().select<Row>({ table: 'orders', where: [isIn('id', transitions.map((row) => row.id))], limit: transitions.length }),
+      S().select<Customer>({ table: 'customers', where: [isIn('id', [...new Set(transitions.map((row) => Number(row.customer_id)))])], limit: transitions.length }),
+    ]);
+    const previousStatuses = new Map(transitions.map((row) => [Number(row.id), row.from_status]));
+    const changed = orderRows.rows.map((row) => hydrate(row) as Order)
+      .sort((a, b) => (transitionOrder.get(a.id) ?? 0) - (transitionOrder.get(b.id) ?? 0));
+    // DHL cancellation is an external side effect, so it remains isolated from the
+    // database write and failures are recorded without rolling back the status change.
+    if (status === 'iptal' && dhl.canCreate()) {
+      const dhlEvents: Row[] = [];
+      for (const order of changed) {
+        if (!order.dhl_tracking_no || !order.dhl_shipment_ref) continue;
+        try {
+          await dhl.cancelShipment(order.dhl_tracking_no);
+          dhlEvents.push({ order_id: order.id, type: 'kargo', description: `DHL siparişi iptal edildi · Referans: ${order.dhl_tracking_no}`, meta: JSON.stringify({ reference: order.dhl_tracking_no }), created_at: now() });
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          dhlEvents.push({ order_id: order.id, type: 'kargo', description: `DHL iptali yapılamadı: ${message}`, meta: JSON.stringify({ reference: order.dhl_tracking_no, error: message }), created_at: now() });
+        }
+      }
+      if (dhlEvents.length) await S().insertMany('order_events', dhlEvents);
+    }
+
+    const customersById = new Map(customerRows.rows.map((customer) => [customer.id, customer]));
+    const fullOrders: OrderFull[] = [];
+    for (const order of changed) {
+      const customer = customersById.get(order.customer_id);
+      if (!customer) continue;
+      fullOrders.push({
+        ...order,
+        customer,
+        events: [],
+        messages: [],
+        next_statuses: STATUSES[status].next,
+        tracking_url: order.shipping_company === 'dhl' && order.shipping_tracking_no ? trackingUrl(order.shipping_tracking_no) : null,
+      });
+    }
+    const fullById = new Map(fullOrders.map((order) => [order.id, order]));
+    await fireStatusChanges(changed.flatMap((order) => {
+      const full = fullById.get(order.id);
+      const from = previousStatuses.get(order.id);
+      return full && from ? [{ order: full, from, to: status, by }] : [];
+    }));
+    return fullOrders;
+  }
 
   const result: OrderFull[] = [];
   const bulkOptions = { ...opts, force: opts.force ?? true };
@@ -541,7 +662,7 @@ export async function setStatus(id: number | string, status: OrderStatus, opts: 
       await addEvent(order.id, 'kargo', `DHL iptali yapılamadı: ${msg}`, { reference: order.dhl_tracking_no, error: msg });
     }
   }
-  await fire('status', { order: (await get(id))!, from: order.status, to: status, by });
+  await fireStatusChanges([{ order: (await get(id))!, from: order.status, to: status, by }]);
   return (await get(id))!;
 }
 

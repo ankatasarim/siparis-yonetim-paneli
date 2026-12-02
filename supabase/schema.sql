@@ -243,6 +243,12 @@ create table if not exists public.settings (
 );
 
 create index if not exists idx_orders_status on public.orders(status);
+create index if not exists idx_orders_status_id on public.orders(status, id desc);
+create index if not exists idx_orders_payment_status_id on public.orders(payment_status, id desc);
+create index if not exists idx_orders_source_id on public.orders(source, id desc);
+create index if not exists idx_orders_shipping_payer_id on public.orders(shipping_payer, id desc);
+create index if not exists idx_orders_tag_id on public.orders(tag, id desc);
+create index if not exists idx_orders_created_id on public.orders(created_at, id desc);
 create index if not exists idx_orders_customer on public.orders(customer_id);
 create index if not exists idx_messages_customer on public.messages(customer_id, created_at);
 create index if not exists idx_messages_order on public.messages(order_id);
@@ -257,6 +263,179 @@ create index if not exists idx_inventory_variants_product on public.inventory_va
 create unique index if not exists idx_inventory_variants_key on public.inventory_variants(product_id, variant_key);
 create unique index if not exists idx_inventory_variants_sku on public.inventory_variants(sku) where sku <> '';
 create unique index if not exists idx_products_sku on public.products(sku) where sku <> '';
+
+-- Filtered order totals stay inside Postgres; avoid transferring every matching order to the app.
+create or replace function public.orders_sum_total(
+  p_status text,
+  p_statuses text[],
+  p_payment_status text,
+  p_source text,
+  p_shipping_payer text,
+  p_tag text,
+  p_date_from text,
+  p_date_to text,
+  p_customer_id integer,
+  p_q text
+) returns numeric
+language sql stable set search_path = public as $$
+  select coalesce(sum(o.total), 0)::numeric
+  from public.orders o
+  where (p_status is null or o.status = p_status)
+    and (p_statuses is null or o.status = any(p_statuses))
+    and (p_payment_status is null or o.payment_status = p_payment_status)
+    and (p_source is null or o.source = p_source)
+    and (p_shipping_payer is null or o.shipping_payer = p_shipping_payer)
+    and (p_tag is null or o.tag = p_tag)
+    and (p_date_from is null or o.created_at >= p_date_from)
+    and (p_date_to is null or o.created_at < p_date_to)
+    and (p_customer_id is null or o.customer_id = p_customer_id)
+    and (
+      nullif(p_q, '') is null
+      or o.items ilike '%' || p_q || '%'
+      or o.dhl_tracking_no ilike '%' || p_q || '%'
+      or o.shipping_tracking_no ilike '%' || p_q || '%'
+      or (p_q ~ '^[0-9]+$' and o.order_no::text = p_q)
+      or exists (
+        select 1 from public.customers c
+        where c.id = o.customer_id
+          and (c.name ilike '%' || p_q || '%' or c.phone ilike '%' || p_q || '%'
+            or c.email ilike '%' || p_q || '%' or c.ig_username ilike '%' || p_q || '%')
+      )
+    );
+$$;
+revoke all on function public.orders_sum_total(text, text[], text, text, text, text, text, text, integer, text) from public, authenticated;
+grant execute on function public.orders_sum_total(text, text[], text, text, text, text, text, text, integer, text) to anon, service_role;
+
+create or replace function public.orders_search_page(
+  p_q text, p_status text, p_statuses text[], p_payment_status text, p_source text,
+  p_shipping_payer text, p_tag text, p_date_from text, p_date_to text,
+  p_customer_id integer, p_page integer, p_page_size integer
+) returns table(total bigint, order_ids integer[], sum_total numeric)
+language sql stable set search_path = public as $$
+  with filtered as materialized (
+    select o.id, o.total
+    from public.orders o
+    where (p_status is null or o.status = p_status)
+      and (p_statuses is null or o.status = any(p_statuses))
+      and (p_payment_status is null or o.payment_status = p_payment_status)
+      and (p_source is null or o.source = p_source)
+      and (p_shipping_payer is null or o.shipping_payer = p_shipping_payer)
+      and (p_tag is null or o.tag = p_tag)
+      and (p_date_from is null or o.created_at >= p_date_from)
+      and (p_date_to is null or o.created_at < p_date_to)
+      and (p_customer_id is null or o.customer_id = p_customer_id)
+      and (
+        o.items ilike '%' || p_q || '%'
+        or o.dhl_tracking_no ilike '%' || p_q || '%'
+        or o.shipping_tracking_no ilike '%' || p_q || '%'
+        or (p_q ~ '^[0-9]+$' and o.order_no::text = p_q)
+        or exists (
+          select 1 from public.customers c
+          where c.id = o.customer_id
+            and (c.name ilike '%' || p_q || '%' or c.phone ilike '%' || p_q || '%'
+              or c.email ilike '%' || p_q || '%' or c.ig_username ilike '%' || p_q || '%')
+        )
+      )
+  ), page_ids as (
+    select f.id from filtered f order by f.id desc
+    limit greatest(1, least(coalesce(p_page_size, 20), 200))
+    offset (greatest(coalesce(p_page, 1), 1) - 1) * greatest(1, least(coalesce(p_page_size, 20), 200))
+  )
+  select (select count(*) from filtered),
+    coalesce((select array_agg(page_ids.id order by page_ids.id desc) from page_ids), array[]::integer[]),
+    coalesce((select sum(filtered.total) from filtered), 0)::numeric;
+$$;
+revoke all on function public.orders_search_page(text, text, text[], text, text, text, text, text, text, integer, integer, integer) from public, authenticated;
+grant execute on function public.orders_search_page(text, text, text[], text, text, text, text, text, text, integer, integer, integer) to anon, service_role;
+
+-- Trigram indexes support the existing contains-style search semantics without table scans.
+create schema if not exists extensions;
+create extension if not exists pg_trgm with schema extensions;
+do $$
+declare opclass_schema text;
+begin
+  select n.nspname into opclass_schema
+  from pg_opclass c join pg_namespace n on n.oid = c.opcnamespace
+  join pg_am a on a.oid = c.opcmethod
+  where c.opcname = 'gin_trgm_ops' and a.amname = 'gin'
+  limit 1;
+  if opclass_schema is not null then
+    execute format('create index if not exists idx_orders_items_trgm on public.orders using gin (items %I.gin_trgm_ops)', opclass_schema);
+    execute format('create index if not exists idx_orders_dhl_tracking_trgm on public.orders using gin (dhl_tracking_no %I.gin_trgm_ops)', opclass_schema);
+    execute format('create index if not exists idx_orders_shipping_tracking_trgm on public.orders using gin (shipping_tracking_no %I.gin_trgm_ops)', opclass_schema);
+    execute format('create index if not exists idx_customers_name_trgm on public.customers using gin (name %I.gin_trgm_ops)', opclass_schema);
+    execute format('create index if not exists idx_customers_phone_trgm on public.customers using gin (phone %I.gin_trgm_ops)', opclass_schema);
+    execute format('create index if not exists idx_customers_email_trgm on public.customers using gin (email %I.gin_trgm_ops)', opclass_schema);
+    execute format('create index if not exists idx_customers_ig_username_trgm on public.customers using gin (ig_username %I.gin_trgm_ops)', opclass_schema);
+  end if;
+end $$;
+
+-- Status changes, inventory triggers, event history and cari cleanup commit as one transaction.
+create or replace function public.orders_bulk_set_status(
+  p_ids integer[], p_status text, p_note text default null, p_by text default 'panel', p_force boolean default true
+) returns table(id integer, from_status text, customer_id integer)
+language plpgsql security definer set search_path = public as $$
+declare
+  r record;
+  changed_at text := now()::text;
+  status_label text;
+  previous_label text;
+begin
+  if p_status not in ('yeni', 'hazirlaniyor', 'hazirlandi', 'kargoya_verildi', 'teslim_edildi', 'iade', 'iptal') then
+    raise exception 'Geçersiz durum';
+  end if;
+  status_label := case p_status
+    when 'yeni' then 'Yeni Sipariş' when 'hazirlaniyor' then 'Hazırlanıyor' when 'hazirlandi' then 'Hazırlandı'
+    when 'kargoya_verildi' then 'Kargoya Verildi' when 'teslim_edildi' then 'Teslim Edildi'
+    when 'iade' then 'İade' else 'İptal' end;
+
+  for r in
+    select o.id, o.status, o.payment_method, o.customer_id
+    from public.orders o
+    where o.id = any(coalesce(p_ids, array[]::integer[])) and o.status <> p_status
+    order by o.id
+    for update
+  loop
+    if not coalesce(p_force, true) and not (
+      (r.status = 'yeni' and p_status in ('hazirlaniyor', 'iptal'))
+      or (r.status = 'hazirlaniyor' and p_status in ('hazirlandi', 'kargoya_verildi', 'iptal'))
+      or (r.status = 'hazirlandi' and p_status in ('kargoya_verildi', 'iptal'))
+      or (r.status = 'kargoya_verildi' and p_status in ('teslim_edildi', 'iptal'))
+      or (r.status = 'teslim_edildi' and p_status = 'iade')
+    ) then
+      raise exception '"%" durumından "%" durumuna geçilemez', r.status, p_status;
+    end if;
+    previous_label := case r.status
+      when 'yeni' then 'Yeni Sipariş' when 'hazirlaniyor' then 'Hazırlanıyor' when 'hazirlandi' then 'Hazırlandı'
+      when 'kargoya_verildi' then 'Kargoya Verildi' when 'teslim_edildi' then 'Teslim Edildi'
+      when 'iade' then 'İade' when 'kapandi' then 'Kapandı' else 'İptal' end;
+    update public.orders o set
+      status = p_status,
+      updated_at = changed_at,
+      shipped_at = case when p_status = 'kargoya_verildi' then changed_at else o.shipped_at end,
+      delivered_at = case when p_status = 'teslim_edildi' then changed_at else o.delivered_at end,
+      closed_at = case when p_status in ('teslim_edildi', 'iptal', 'iade') then changed_at else o.closed_at end,
+      dhl_status = case when p_status = 'teslim_edildi' and o.dhl_tracking_no is not null and o.dhl_status is distinct from 'delivered' then 'delivered' else o.dhl_status end,
+      dhl_status_text = case when p_status = 'teslim_edildi' and o.dhl_tracking_no is not null and o.dhl_status is distinct from 'delivered' then 'Teslim edildi' else o.dhl_status_text end
+    where o.id = r.id;
+
+    insert into public.order_events(order_id, type, description, meta, created_at)
+    values (r.id, 'durum', previous_label || ' → ' || status_label || coalesce(' · ' || nullif(p_note, ''), ''),
+      jsonb_build_object('from', r.status, 'to', p_status, 'by', coalesce(nullif(p_by, ''), 'panel'))::text, changed_at);
+
+    if p_status in ('iptal', 'iade') and r.payment_method = 'Cari Hesap' then
+      delete from public.account_transactions where order_id = r.id;
+      insert into public.order_events(order_id, type, description, created_at)
+      values (r.id, 'cari', case when p_status = 'iade' then 'İade edilen siparişin cari borç hareketi kaldırıldı' else 'İptal edilen siparişin cari borç hareketi kaldırıldı' end, changed_at);
+    end if;
+    id := r.id;
+    from_status := r.status;
+    customer_id := r.customer_id;
+    return next;
+  end loop;
+end $$;
+revoke all on function public.orders_bulk_set_status(integer[], text, text, text, boolean) from public, authenticated;
+grant execute on function public.orders_bulk_set_status(integer[], text, text, text, boolean) to anon, service_role;
 
 -- Satır kilidi sayesinde eşzamanlı stok giriş/çıkışlarında negatif veya ayrılmış stoğun altına düşüş olmaz.
 create or replace function public.inventory_record_movement(
@@ -351,10 +530,6 @@ begin
   end if;
 
   if tg_op = 'UPDATE' then
-    if old.lines_json is not distinct from new.lines_json and old.status is not distinct from new.status then return new; end if;
-    if old.status in ('kargoya_verildi', 'teslim_edildi') and old.lines_json is distinct from new.lines_json then
-      raise exception 'Sevkiyatı yapılan siparişin ürün satırları değiştirilemez';
-    end if;
   end if;
   order_id_value := new.id; order_no_value := new.order_no; order_status := new.status;
   lines := coalesce(new.lines_json::jsonb, '[]'::jsonb);
