@@ -65,22 +65,47 @@ export async function list(customerId?: number | string | null) {
   return { accounts, total_receivable: round2(accounts.reduce((sum, account) => sum + Math.max(0, account.balance), 0)) };
 }
 
-export async function create(input: unknown) {
+function parseAccountInput(input: unknown) {
   const data = input as Record<string, unknown> | null;
-  const customerId = Number(data?.customer_id);
-  if (!data || !validId(customerId)) throw httpError(400, 'Müşteri seçin');
-  const customer = await customers.get(customerId);
-  if (!customer) throw httpError(404, 'Müşteri bulunamadı');
-  if (data.type !== 'charge' && data.type !== 'payment') throw httpError(400, 'Borç veya tahsilat türü seçin');
+  if (!data || (data.type !== 'charge' && data.type !== 'payment')) throw httpError(400, 'Borç veya tahsilat türü seçin');
   const amount = toNumber(data.amount);
   if (amount == null || Number.isNaN(amount) || amount <= 0) throw httpError(400, 'Tutar sıfırdan büyük olmalıdır');
   const description = String(data.description || '').trim().slice(0, 160);
   if (!description) throw httpError(400, 'Açıklama zorunludur');
   const date = validDate(data.date);
   const notes = String(data.notes || '').trim().slice(0, 500);
+  return { type: data.type as 'charge' | 'payment', amount: round2(amount), description, date, notes };
+}
+
+export async function create(input: unknown) {
+  const data = input as Record<string, unknown> | null;
+  const customerId = Number(data?.customer_id);
+  if (!data || !validId(customerId)) throw httpError(400, 'Müşteri seçin');
+  const customer = await customers.get(customerId);
+  if (!customer) throw httpError(404, 'Müşteri bulunamadı');
   return db.store().insert<AccountTransaction>('account_transactions', {
-    customer_id: customer.id, order_id: null, type: data.type, amount: round2(amount), description, date, notes, created_at: now(),
+    customer_id: customer.id, order_id: null, ...parseAccountInput(input), created_at: now(),
   });
+}
+
+export async function update(id: number, input: unknown) {
+  if (!Number.isInteger(id) || id <= 0) throw httpError(400, 'Geçersiz kayıt');
+  const existing = (await db.store().select<AccountTransaction>({ table: 'account_transactions', where: [eq('id', id)], limit: 1 })).rows[0];
+  if (!existing) throw httpError(404, 'Cari hareket bulunamadı');
+  if (existing.order_id != null) throw httpError(400, 'Siparişten otomatik oluşturulan borçlar buradan düzenlenemez');
+  const rows = await db.store().update<AccountTransaction>('account_transactions', [eq('id', id)], parseAccountInput(input));
+  if (!rows.length) throw httpError(404, 'Cari hareket bulunamadı');
+  return rows[0];
+}
+
+export async function remove(id: number) {
+  if (!Number.isInteger(id) || id <= 0) throw httpError(400, 'Geçersiz kayıt');
+  const existing = (await db.store().select<AccountTransaction>({ table: 'account_transactions', where: [eq('id', id)], limit: 1 })).rows[0];
+  if (!existing) throw httpError(404, 'Cari hareket bulunamadı');
+  if (existing.order_id != null) throw httpError(400, 'Siparişten otomatik oluşturulan borçlar buradan silinemez');
+  const count = await db.store().remove('account_transactions', [eq('id', id)]);
+  if (!count) throw httpError(404, 'Cari hareket bulunamadı');
+  return { ok: true };
 }
 
 /** Sipariş vadeli açıldığında müşteri ekstresine sipariş borcunu ekler veya sipariş düzenlenince günceller. */

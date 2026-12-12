@@ -31,13 +31,14 @@
   "include": [
     "**/*.ts",
     "**/*.tsx",
+    ".next-verify-perf/types/**/*.ts",
     ".next-verify-sort/types/**/*.ts",
     ".next-verify-sort2/types/**/*.ts",
     ".next-verify-sort3/types/**/*.ts",
     ".next-verify/types/**/*.ts",
     ".next/types/**/*.ts",
     "next-env.d.ts",
-    ".next-verify-perf/types/**/*.ts"
+    ".next-verify-account-edit/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"
