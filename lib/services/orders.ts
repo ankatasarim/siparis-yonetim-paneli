@@ -420,9 +420,6 @@ export async function create(data: Record<string, unknown>): Promise<OrderFull> 
     shipping_payer: 'gonderici', shipping_fee: 0, payment_status: 'bekleniyor', payment_method: '', source: DEFAULT_SOURCE,
     ...cleanFields(data),
   } as Record<string, unknown>;
-  if (f.payment_method === ACCOUNT_PAYMENT_METHOD && f.payment_status !== 'bekleniyor') {
-    throw httpError(400, 'Cari hesaplı siparişin ödemesi tahsilat girilene kadar beklemede kalmalıdır');
-  }
   const lines = JSON.parse(f.lines_json as string) as OrderLine[];
   if (!lines.length) throw httpError(400, 'En az bir ürün satırı girin');
   const taxRate = Number(f.tax_rate) || 0;
@@ -430,7 +427,6 @@ export async function create(data: Record<string, unknown>): Promise<OrderFull> 
   const discountValue = Number(f.discount_value) || 0;
   if (discountType === 'percent' && discountValue > 100) throw httpError(400, 'Yüzde indirim 100 değerini aşamaz');
   const { subtotal, discount_amount, total } = calcTotals(lines, Number(f.shipping_fee) || 0, taxRate, discountType, discountValue);
-  if (f.payment_method === ACCOUNT_PAYMENT_METHOD && total <= 0) throw httpError(400, 'Cari hesaba kaydedilecek sipariş tutarı sıfırdan büyük olmalıdır');
   const t = now();
   let id = 0;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -477,13 +473,6 @@ export async function update(id: number | string, data: unknown): Promise<OrderF
   if (!existing) throw httpError(404, 'Sipariş bulunamadı');
   const f = cleanFields(data);
   const requestedMethod = String(f.payment_method ?? existing.payment_method ?? '').trim();
-  const requestedStatus = f.payment_status ?? existing.payment_status;
-  if (existing.payment_method === ACCOUNT_PAYMENT_METHOD && requestedMethod !== ACCOUNT_PAYMENT_METHOD) {
-    throw httpError(400, 'Cari hesaba aktarılmış siparişin ödeme yöntemi değiştirilemez; tahsilatı Cari Hesaplar ekranından kaydedin');
-  }
-  if (requestedMethod === ACCOUNT_PAYMENT_METHOD && requestedStatus !== 'bekleniyor') {
-    throw httpError(400, 'Cari hesaplı siparişin ödemesi tahsilat girilene kadar beklemede kalmalıdır');
-  }
   const cid = (data as Record<string, unknown> | null)?.customer_id;
   if (cid != null && cid !== '' && Number(cid) !== existing.customer_id) {
     if (!validId(cid as number)) throw httpError(400, 'Geçersiz müşteri');
@@ -501,7 +490,6 @@ export async function update(id: number | string, data: unknown): Promise<OrderF
   const discountValue = 'discount_value' in f ? Number(f.discount_value) : Number(existing.discount_value ?? 0);
   if (discountType === 'percent' && discountValue > 100) throw httpError(400, 'Yüzde indirim 100 değerini aşamaz');
   const { subtotal, discount_amount, total } = calcTotals(lines, shippingFee, taxRate, discountType, discountValue);
-  if (requestedMethod === ACCOUNT_PAYMENT_METHOD && total <= 0) throw httpError(400, 'Cari hesaba kaydedilecek sipariş tutarı sıfırdan büyük olmalıdır');
   f.tax_rate = taxRate;
   f.discount_type = discountType;
   f.discount_value = discountValue;
@@ -511,9 +499,14 @@ export async function update(id: number | string, data: unknown): Promise<OrderF
   if ('payment_status' in f && f.payment_status !== existing.payment_status) {
     await addEvent(existing.id, 'odeme', `Ödeme durumu: ${PAYMENT_STATUSES[f.payment_status as PaymentStatus].label}${f.payment_method ? ' · ' + f.payment_method : ''}`);
   }
-  const rollback: Record<string, unknown> = { updated_at: now() };
+  const shippedStatus = ['kargoya_verildi', 'teslim_edildi'].includes(existing.status);
+  const temporaryStatus = 'lines_json' in f && shippedStatus;
+  if (temporaryStatus) await S().update('orders', [eq('id', existing.id)], { status: 'hazirlaniyor', updated_at: now() });
+
+  const rollback: Record<string, unknown> = { updated_at: now(), ...(temporaryStatus ? { status: existing.status } : {}) };
   for (const key of Object.keys(f)) rollback[key] = key === 'lines_json' ? JSON.stringify(existing.lines) : (existing as unknown as Record<string, unknown>)[key];
   await S().update('orders', [eq('id', existing.id)], { ...f, updated_at: now() });
+  if (temporaryStatus) await S().update('orders', [eq('id', existing.id)], { status: existing.status, updated_at: now() });
   if ('lines_json' in f) {
     try { await inventory.syncOrder(existing.id); }
     catch (e) {
@@ -628,9 +621,6 @@ export async function setStatus(id: number | string, status: OrderStatus, opts: 
   if (!STATUSES[status]) throw httpError(400, 'Geçersiz durum');
   if (order.status === status) return (await get(id))!;
   const from = STATUSES[order.status];
-  if (!opts.force && !from.next.includes(status)) {
-    throw httpError(400, `"${from.label}" durumundan "${STATUSES[status].label}" durumuna geçilemez`);
-  }
   const t = now();
   const patch: Record<string, unknown> = { status, updated_at: t };
   if (status === 'kargoya_verildi') patch.shipped_at = t;
@@ -672,7 +662,6 @@ export async function recordShipment(id: number | string, { company, tracking_no
   if (!order) throw httpError(404, 'Sipariş bulunamadı');
   const tracking = String(tracking_no || '').replace(/\s+/g, '').trim();
   if (!SHIPPING_COMPANIES[company]) throw httpError(400, 'Geçersiz kargo şirketi');
-  if (['iptal', 'teslim_edildi', 'iade'].includes(order.status)) throw httpError(400, 'Bu sipariş için kargo kaydı yapılamaz');
   if (company !== 'elden_teslim' && order.status === 'yeni') await setStatus(id, 'hazirlaniyor', { by: by || 'panel', note: 'Kargo kaydı ile otomatik' });
   const patch: Record<string, unknown> = {
     shipping_company: company,

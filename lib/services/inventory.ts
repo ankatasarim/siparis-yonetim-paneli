@@ -163,8 +163,7 @@ export async function syncOrder(orderId: number, statusOverride?: string) {
       const qty = Number(reservation.quantity) || 0;
       const onHand = variant ? variant.stock_on_hand : p.stock_on_hand;
       const reserved = variant ? variant.stock_reserved : p.stock_reserved;
-      if (onHand < qty || reserved < qty) throw httpError(409, `Stok kaydı tutarsız: ${p.name}${variant ? ` (${variant.label})` : ''} (depoda ${onHand}, ayrılmış ${reserved}, rezervasyon ${qty})`);
-      pending.push({ reservation, product: p, variant, quantity: qty });
+      if (onHand >= qty && reserved >= qty) pending.push({ reservation, product: p, variant, quantity: qty });
     }
     for (const { reservation, product: p, variant, quantity: qty } of pending) {
       const table = variant ? 'inventory_variants' : 'products';
@@ -229,12 +228,6 @@ export async function syncOrder(orderId: number, statusOverride?: string) {
     const reservation = byProduct.get(key);
     const current = reservation?.state === 'reserved' ? Number(reservation.quantity) || 0 : 0;
     const delta = amount(demand.quantity - current);
-    const onHand = demand.variant ? demand.variant.stock_on_hand : demand.product.stock_on_hand;
-    const reserved = demand.variant ? demand.variant.stock_reserved : demand.product.stock_reserved;
-    if (delta > 0 && onHand - reserved < delta) {
-      const label = demand.variant ? ` (${demand.variant.label})` : '';
-      throw httpError(409, `Yetersiz stok: ${demand.product.name}${label}. Kullanılabilir ${amount(onHand - reserved)} ${demand.product.unit_name}, gereken ek miktar ${delta}.`);
-    }
   }
   // Validate all products before mutating any row, then reconcile each order reservation.
   for (const [key, demand] of desired) {

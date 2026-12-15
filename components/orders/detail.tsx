@@ -72,6 +72,7 @@ export function StatusActions({ id, status, next }: { id: number; status: OrderS
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [confirmReturn, setConfirmReturn] = useState(false);
   const labels: Partial<Record<OrderStatus, { label: string; icon: ReactNode; cls: string }>> = {
+    yeni: { label: 'Yeni sipariş', icon: <Clock className="h-3.5 w-3.5" />, cls: 'btn-primary' },
     hazirlaniyor: { label: 'Hazırlığa al', icon: <Clock className="h-3.5 w-3.5" />, cls: 'btn-primary' },
     hazirlandi: { label: 'Hazırlandı', icon: <Check className="h-3.5 w-3.5" />, cls: 'btn-primary' },
     kargoya_verildi: { label: 'Kargoya verildi', icon: <Truck className="h-3.5 w-3.5" />, cls: 'btn-primary' },
@@ -79,12 +80,12 @@ export function StatusActions({ id, status, next }: { id: number; status: OrderS
     iade: { label: 'İade işlemini kaydet', icon: <RotateCcw className="h-3.5 w-3.5" />, cls: 'btn-danger' },
     iptal: { label: 'İptal et', icon: <XCircle className="h-3.5 w-3.5" />, cls: 'btn-danger' },
   };
-  const items = status === 'teslim_edildi' ? [...new Set([...next, 'iade' as OrderStatus])] : next;
+  const items = next.filter((s) => s !== status);
   if (!items.length) return <p className="text-sm text-neutral-500">Bu sipariş {STATUSES[status].label.toLowerCase()} durumunda; başka işlem yok.</p>;
   return (
     <div className="flex flex-wrap gap-2">
       {items.map((s) => {
-        const l = labels[s]!;
+        const l = labels[s] || { label: STATUSES[s].label, icon: <ArrowRight className="h-3.5 w-3.5" />, cls: 'btn-primary' };
         return <button key={s} disabled={busy} onClick={() => (s === 'iptal' ? setConfirmCancel(true) : s === 'iade' ? setConfirmReturn(true) : run(() => api.post(`/api/orders/${id}/status`, { status: s }), 'Durum güncellendi'))} className={`btn btn-sm ${l.cls}`}>{l.icon}{l.label}</button>;
       })}
       {(status === 'hazirlaniyor' || status === 'hazirlandi') && <p className="w-full text-xs text-neutral-500">Kargoya verme işlemini buradan kaydedebilirsiniz.</p>}
@@ -105,8 +106,7 @@ export function PaymentCard({ id, payment_status, payment_method, total, closed 
     <div className="space-y-3">
       <div className="flex items-center justify-between"><PaymentPill status={payment_status} method={payment_method} /><span className="text-lg font-semibold">{money(total)}</span></div>
       <p className="text-sm text-neutral-600">{payment_method || <span className="text-neutral-400">Ödeme yöntemi girilmedi</span>}</p>
-      {isAccountOrder && <p className="rounded-md bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800">Bu tutar müşterinin cari bakiyesine borç işlendi. Tahsilat durumunu ve tutarını <Link href="/cariler" className="font-medium underline">Cari Hesaplar</Link> ekranından kaydedin.</p>}
-      {!edit && !isAccountOrder && (
+      {!edit && (
         <div className="flex flex-wrap gap-2">
           {payment_status !== 'alindi' && <button disabled={busy} onClick={() => run(() => api.post(`/api/orders/${id}/payment`, { payment_status: 'alindi', payment_method: payment_method || 'Havale / EFT' }), 'Ödeme alındı olarak işaretlendi')} className="btn btn-sm btn-primary"><Check className="h-3.5 w-3.5" />Ödeme alındı</button>}
           <button onClick={() => setEdit(true)} className="btn btn-sm"><Pencil className="h-3.5 w-3.5" />Düzenle</button>
@@ -186,7 +186,7 @@ export function NotificationsCard({ id, messages, previews, igLinked, igConfigur
               <div className="flex flex-wrap items-center gap-2 text-sm"><span className="font-medium">{MESSAGE_KIND_LABELS[m.kind || ''] || 'Mesaj'}</span><MsgStatusPill status={m.status} /></div>
               <p className="mt-0.5 text-xs text-neutral-500">{fmtDate(m.created_at)}{m.error ? ` · ${m.error}` : ''}</p>
               <div className="mt-1.5 flex flex-wrap gap-1">
-                <button onClick={async () => { if (await copyText(m.text)) toast('Kopyalandı', 'ok'); }} className="btn btn-xs"><Copy className="h-3 w-3" />Kopyala</button>
+                <button onClick={async () => { if (await copyText(m.text)) toast('Kopyalandı', 'ok'); }} className="btn btn-xs"><Copy className="h-3 w-3" />Kopyla</button>
                 {(m.status === 'failed' || m.status === 'pending') && <>
                   <button disabled={busy} onClick={() => run(async () => { const r = await api.post(`/api/outbox/${m.id}/retry`); if (r.status !== 'ok') throw new Error(r.error || 'Gönderilemedi'); }, 'Mesaj gönderildi')} className="btn btn-xs">Tekrar dene</button>
                   <button disabled={busy} onClick={() => run(() => api.post(`/api/outbox/${m.id}/mark-sent`), 'İşaretlendi')} className="btn btn-xs">Elle gönderdim</button>

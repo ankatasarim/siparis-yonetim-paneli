@@ -31,7 +31,7 @@ export function StatusMenu({ id, orderNo, status, shippingCompany, trackingNo }:
   const [company, setCompany] = useState<ShippingCompany>('dhl');
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [confirmReturn, setConfirmReturn] = useState(false);
-  const next = STATUSES[status].next;
+  const next = STATUSES[status].next.filter((s) => s !== status);
 
   useEffect(() => {
     if (!open) return;
@@ -66,9 +66,8 @@ export function StatusMenu({ id, orderNo, status, shippingCompany, trackingNo }:
   const choose = (s: OrderStatus) => {
     setOpen(false);
     if (s === 'kargoya_verildi') { setCompany(shippingCompany || 'dhl'); setTracking(trackingNo || ''); setAskTracking(true); return; }
-    if (s === 'iptal') { setConfirmCancel(true); return; }
-    if (s === 'iade') { setConfirmReturn(true); return; }
-    apply(s);
+    if (s === 'iptal') { apply(s); return; }
+    if (s === 'iade') { apply(s); return; }
   };
 
   return (

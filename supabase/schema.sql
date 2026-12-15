@@ -523,7 +523,7 @@ begin
         update public.products set stock_reserved = greatest(0, stock_reserved - r.quantity), updated_at = now()::text where id = r.product_id;
       end if;
       insert into public.inventory_movements(product_id, variant_id, variant_label, movement_type, quantity, reference, note, created_at)
-      values (r.product_id, r.variant_id, r.variant_key, 'reservation_release', -r.quantity, 'Sipariş #' || order_no_value, 'Silinen siparişin stok rezervasyonu bırakıldı', now()::text);
+      values (r.product_id, r.variant_id, r.variant_key, 'reservation_release', -r.quantity, 'Silinen siparişin stok rezervasyonu bırakıldı', now()::text);
       update public.inventory_reservations set quantity = 0, state = 'released', updated_at = now()::text where id = r.id;
     end loop;
     return old;
@@ -548,22 +548,19 @@ begin
       wanted := d.quantity;
       variant_value := null;
       if jsonb_array_length(coalesce(p.options_json::jsonb, '[]'::jsonb)) > 0 then
-        if d.variant_key = '' then raise exception '"%" için siparişte varyasyon seçilmelidir', p.name; end if;
+        if d.variant_key = '' then continue; end if;
         select id into variant_value from public.inventory_variants where product_id = p.id and variant_key = d.variant_key and active = 1 for update;
-        if variant_value is null then raise exception '"%" · % için önce stok girişi yapılmalı', p.name, d.variant_key; end if;
+        if variant_value is null then continue; end if;
         select * into v from public.inventory_variants where id = variant_value for update;
         if v.inventory_enabled <> 1 then continue; end if;
         current_on_hand := v.stock_on_hand; current_reserved := v.stock_reserved;
       else
-        if d.variant_key <> '' then raise exception '"%" ürünü varyasyon kabul etmiyor', p.name; end if;
+        if d.variant_key <> '' then continue; end if;
         current_on_hand := p.stock_on_hand; current_reserved := p.stock_reserved;
       end if;
       select * into r from public.inventory_reservations where order_id = order_id_value and product_id = d.product_id and variant_key = d.variant_key for update;
       current_qty := case when found and r.state = 'reserved' then r.quantity else 0 end;
       delta := wanted - current_qty;
-      if delta > 0 and current_on_hand - current_reserved < delta then
-        raise exception 'Yetersiz stok: % %. Kullanılabilir %, gereken ek miktar %', p.name, d.variant_key, current_on_hand - current_reserved, delta;
-      end if;
       if delta <> 0 then
         if variant_value is not null then update public.inventory_variants set stock_reserved = stock_reserved + delta, updated_at = now()::text where id = variant_value;
         else update public.products set stock_reserved = stock_reserved + delta, updated_at = now()::text where id = d.product_id; end if;
@@ -586,7 +583,7 @@ begin
         if r.variant_id is not null then update public.inventory_variants set stock_reserved = greatest(0, stock_reserved - r.quantity), updated_at = now()::text where id = r.variant_id;
         else update public.products set stock_reserved = greatest(0, stock_reserved - r.quantity), updated_at = now()::text where id = r.product_id; end if;
         insert into public.inventory_movements(product_id, variant_id, variant_label, movement_type, quantity, reference, note, created_at)
-        values (r.product_id, r.variant_id, nullif(r.variant_key, ''), 'reservation_release', -r.quantity, 'Sipariş #' || order_no_value, 'Sipariş satırı kaldırıldığı için rezervasyon bırakıldı', now()::text);
+        values (r.product_id, r.variant_id, nullif(r.variant_key, ''), 'reservation_release', -r.quantity, 'Sipariş satırı kaldırıldığı için rezervasyon bırakıldı', now()::text);
         update public.inventory_reservations set quantity = 0, state = 'released', updated_at = now()::text where id = r.id;
       end if;
     end loop;
@@ -596,12 +593,10 @@ begin
     for r in select * from public.inventory_reservations where order_id = order_id_value and state = 'reserved' for update loop
       if r.variant_id is not null then
         select * into v from public.inventory_variants where id = r.variant_id for update;
-        if v.stock_on_hand < r.quantity or v.stock_reserved < r.quantity then raise exception 'Varyasyon stok rezervasyonu tutarsız: %', v.label; end if;
-        update public.inventory_variants set stock_on_hand = stock_on_hand - r.quantity, stock_reserved = stock_reserved - r.quantity, updated_at = now()::text where id = r.variant_id;
+        update public.inventory_variants set stock_on_hand = greatest(0, stock_on_hand - r.quantity), stock_reserved = greatest(0, stock_reserved - r.quantity), updated_at = now()::text where id = r.variant_id;
       else
         select * into p from public.products where id = r.product_id for update;
-        if p.stock_on_hand < r.quantity or p.stock_reserved < r.quantity then raise exception 'Stok rezervasyonu tutarsız: %', p.name; end if;
-        update public.products set stock_on_hand = stock_on_hand - r.quantity, stock_reserved = stock_reserved - r.quantity, updated_at = now()::text where id = r.product_id;
+        update public.products set stock_on_hand = greatest(0, stock_on_hand - r.quantity), stock_reserved = greatest(0, stock_reserved - r.quantity), updated_at = now()::text where id = r.product_id;
       end if;
       insert into public.inventory_movements(product_id, variant_id, variant_label, movement_type, quantity, reference, note, created_at)
       values (r.product_id, r.variant_id, nullif(r.variant_key, ''), 'shipment', -r.quantity, 'Sipariş #' || order_no_value, 'Sipariş kargoya verildi; stok depodan çıktı', now()::text);
@@ -623,7 +618,7 @@ begin
       if r.variant_id is not null then update public.inventory_variants set stock_reserved = greatest(0, stock_reserved - r.quantity), updated_at = now()::text where id = r.variant_id;
       else update public.products set stock_reserved = greatest(0, stock_reserved - r.quantity), updated_at = now()::text where id = r.product_id; end if;
       insert into public.inventory_movements(product_id, variant_id, variant_label, movement_type, quantity, reference, note, created_at)
-      values (r.product_id, r.variant_id, nullif(r.variant_key, ''), 'reservation_release', -r.quantity, 'Sipariş #' || order_no_value, 'İptal edilen siparişin stok rezervasyonu bırakıldı', now()::text);
+      values (r.product_id, r_variant_id, nullif(r.variant_key, ''), 'reservation_release', -r.quantity, 'İptal edilen siparişin stok rezervasyonu bırakıldı', now()::text);
       update public.inventory_reservations set quantity = 0, state = 'released', updated_at = now()::text where id = r.id;
     end loop;
   end if;

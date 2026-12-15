@@ -31,6 +31,9 @@
   "include": [
     "**/*.ts",
     "**/*.tsx",
+    ".next-verify-account-edit/types/**/*.ts",
+    ".next-verify-errorfix/types/**/*.ts",
+    ".next-verify-free-edit/types/**/*.ts",
     ".next-verify-perf/types/**/*.ts",
     ".next-verify-sort/types/**/*.ts",
     ".next-verify-sort2/types/**/*.ts",
@@ -38,7 +41,7 @@
     ".next-verify/types/**/*.ts",
     ".next/types/**/*.ts",
     "next-env.d.ts",
-    ".next-verify-account-edit/types/**/*.ts"
+    ".next-verify-supabase-free/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

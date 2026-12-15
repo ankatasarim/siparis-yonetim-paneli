@@ -6,13 +6,13 @@ export const ORDER_TAGS: Record<Exclude<OrderTag, ''>, { label: string; classNam
 };
 
 export const STATUSES: Record<OrderStatus, { label: string; next: OrderStatus[]; pill: string; dot: string }> = {
-  yeni:            { label: 'Yeni Sipariş',    next: ['hazirlaniyor', 'iptal'],    pill: 'border-blue-300 text-blue-700 bg-blue-50',        dot: 'bg-blue-500' },
-  hazirlaniyor:    { label: 'Hazırlanıyor',    next: ['hazirlandi', 'kargoya_verildi', 'iptal'], pill: 'border-amber-300 text-amber-700 bg-amber-50',     dot: 'bg-amber-500' },
-  hazirlandi:      { label: 'Hazırlandı',      next: ['kargoya_verildi', 'iptal'], pill: 'border-cyan-300 text-cyan-700 bg-cyan-50',           dot: 'bg-cyan-500' },
-  kargoya_verildi: { label: 'Kargoya Verildi', next: ['teslim_edildi', 'iptal'],   pill: 'border-violet-300 text-violet-700 bg-violet-50',  dot: 'bg-violet-500' },
-  teslim_edildi:   { label: 'Teslim Edildi',   next: ['iade'],                     pill: 'border-neutral-300 text-neutral-700 bg-white',    dot: 'bg-emerald-500' },
-  iade:            { label: 'İade',            next: [],                           pill: 'border-orange-300 text-orange-700 bg-orange-50', dot: 'bg-orange-500' },
-  iptal:           { label: 'İptal',           next: [],                           pill: 'border-red-300 text-red-700 bg-red-50',           dot: 'bg-red-500' },
+  yeni:            { label: 'Yeni Sipariş',    next: ['yeni', 'hazirlaniyor', 'hazirlandi', 'kargoya_verildi', 'teslim_edildi', 'iade', 'iptal'],    pill: 'border-blue-300 text-blue-700 bg-blue-50',        dot: 'bg-blue-500' },
+  hazirlaniyor:    { label: 'Hazırlanıyor',    next: ['yeni', 'hazirlaniyor', 'hazirlandi', 'kargoya_verildi', 'teslim_edildi', 'iade', 'iptal'], pill: 'border-amber-300 text-amber-700 bg-amber-50',     dot: 'bg-amber-500' },
+  hazirlandi:      { label: 'Hazırlandı',      next: ['yeni', 'hazirlaniyor', 'hazirlandi', 'kargoya_verildi', 'teslim_edildi', 'iade', 'iptal'], pill: 'border-cyan-300 text-cyan-700 bg-cyan-50',           dot: 'bg-cyan-500' },
+  kargoya_verildi: { label: 'Kargoya Verildi', next: ['yeni', 'hazirlaniyor', 'hazirlandi', 'kargoya_verildi', 'teslim_edildi', 'iade', 'iptal'],   pill: 'border-violet-300 text-violet-700 bg-violet-50',  dot: 'bg-violet-500' },
+  teslim_edildi:   { label: 'Teslim Edildi',   next: ['yeni', 'hazirlaniyor', 'hazirlandi', 'kargoya_verildi', 'teslim_edildi', 'iade', 'iptal'],                     pill: 'border-neutral-300 text-neutral-700 bg-white',    dot: 'bg-emerald-500' },
+  iade:            { label: 'İade',            next: ['yeni', 'hazirlaniyor', 'hazirlandi', 'kargoya_verildi', 'teslim_edildi', 'iade', 'iptal'],            pill: 'border-orange-300 text-orange-700 bg-orange-50', dot: 'bg-orange-500' },
+  iptal:           { label: 'İptal',           next: ['yeni', 'hazirlaniyor', 'hazirlandi', 'kargoya_verildi', 'teslim_edildi', 'iade', 'iptal'],           pill: 'border-red-300 text-red-700 bg-red-50',         dot: 'bg-red-500' },
 };
 
 export const ACTIVE_STATUSES: OrderStatus[] = ['yeni', 'hazirlaniyor', 'hazirlandi', 'kargoya_verildi'];
@@ -43,7 +43,7 @@ export const SATISFACTION_LABELS: Record<Satisfaction, string> = {
   cevapsiz: 'Cevap gelmedi',
 };
 
-export const PAYMENT_METHODS = ['Havale / EFT', 'Kapıda ödeme', 'Kredi kartı', 'Diğer'];
+export const PAYMENT_METHODS = ['Havale / EFT', 'Kapıda ödeme', 'Kredi kartı', 'Nakit', 'Diğer'];
 export const ACCOUNT_PAYMENT_METHOD = 'Cari Hesap';
 
 /** Sipariş kanalları (sipariş formunda seçilir, listede ve detayda gösterilir). */

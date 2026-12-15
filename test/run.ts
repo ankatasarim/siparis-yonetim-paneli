@@ -302,7 +302,9 @@ async function testInventoryLifecycle() {
     lines_json: JSON.stringify([{ name: 'Akrilik boya', product_id: paint.id, variant: 'Renk: Mavi', qty: 4, units_per_package: 1 }]),
     created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
   });
-  await assert.rejects(() => inventory.syncOrder(insufficientBlueOrder.id), /Yetersiz stok/);
+  await inventory.syncOrder(insufficientBlueOrder.id);
+  const insufficientReservationRows = (await store.select<{ variant_key: string; stock_reserved: number }>({ table: 'inventory_variants', where: [{ col: 'product_id', op: 'eq', val: paint.id }] })).rows;
+  assert.equal(insufficientReservationRows.find((variant) => variant.variant_key === 'Renk: Mavi')?.stock_reserved, 4, 'stok yetersiz olsa bile sipariş rezervasyonu kaydedilmeli');
   await store.update('orders', [{ col: 'id', op: 'eq', val: paintOrder.id }], { status: 'kargoya_verildi' });
   await inventory.syncOrder(paintOrder.id);
   colorRows = (await store.select<{ id: number; variant_key: string; stock_on_hand: number; stock_reserved: number; inventory_enabled: number }>({ table: 'inventory_variants', where: [{ col: 'product_id', op: 'eq', val: paint.id }] })).rows;
