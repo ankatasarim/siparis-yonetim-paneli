@@ -66,8 +66,9 @@ export function StatusMenu({ id, orderNo, status, shippingCompany, trackingNo }:
   const choose = (s: OrderStatus) => {
     setOpen(false);
     if (s === 'kargoya_verildi') { setCompany(shippingCompany || 'dhl'); setTracking(trackingNo || ''); setAskTracking(true); return; }
-    if (s === 'iptal') { apply(s); return; }
-    if (s === 'iade') { apply(s); return; }
+    if (s === 'iptal') { setConfirmCancel(true); return; }
+    if (s === 'iade') { setConfirmReturn(true); return; }
+    apply(s);
   };
 
   return (
