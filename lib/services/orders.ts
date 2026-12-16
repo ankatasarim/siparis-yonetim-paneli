@@ -616,9 +616,20 @@ export async function setStatuses(ids: Array<number | string>, status: OrderStat
 }
 
 export async function setStatus(id: number | string, status: OrderStatus, opts: { note?: string; by?: string; force?: boolean } = {}): Promise<OrderFull> {
+  if (!STATUSES[status]) throw httpError(400, 'Geçersiz durum');
+
+  // Supabase için tek ve çoklu değişiklik aynı atomik RPC yolunu kullanır.
+  // Böylece tekil değişiklikte ayrı update, etkinlik ve birden fazla get sorgusu yapılmaz.
+  if (db.kind() === 'supabase') {
+    const changed = await setStatuses([id], status, opts);
+    if (changed.length) return changed[0];
+    const existing = await get(id);
+    if (!existing) throw httpError(404, 'Sipariş bulunamadı');
+    return existing;
+  }
+
   const order = await getRaw(id);
   if (!order) throw httpError(404, 'Sipariş bulunamadı');
-  if (!STATUSES[status]) throw httpError(400, 'Geçersiz durum');
   if (order.status === status) return (await get(id))!;
   const from = STATUSES[order.status];
   const t = now();
@@ -652,8 +663,10 @@ export async function setStatus(id: number | string, status: OrderStatus, opts: 
       await addEvent(order.id, 'kargo', `DHL iptali yapılamadı: ${msg}`, { reference: order.dhl_tracking_no, error: msg });
     }
   }
-  await fireStatusChanges([{ order: (await get(id))!, from: order.status, to: status, by }]);
-  return (await get(id))!;
+  const updated = await get(id);
+  if (!updated) throw httpError(404, 'Sipariş bulunamadı');
+  await fireStatusChanges([{ order: updated, from: order.status, to: status, by }]);
+  return updated;
 }
 
 /** Kargo şirketini ve isteğe bağlı takip numarasını kaydeder, siparişi kargoya verildi yapar. */
