@@ -694,7 +694,7 @@ export async function recordShipment(id: number | string, { company, tracking_no
   await addEvent(order.id, 'kargo', `${SHIPPING_COMPANIES[company]}${company === 'elden_teslim' ? ' olarak teslim edildi' : ' kargoya verildi'}${tracking ? ` · Takip No: ${tracking}` : ''}`, { company, tracking_no: tracking || null, shipment_ref: shipment_ref || null });
   if (company === 'elden_teslim') return setStatus(id, 'teslim_edildi', { by: by || 'panel', note: 'Elden teslim', force: true });
   if (order.status === 'kargoya_verildi') return (await get(id))!;
-  return setStatus(id, 'kargoya_verildi', { by: by || 'panel' });
+  return setStatus(id, 'kargoya_verildi', { by: by || 'panel', force: true });
 }
 
 export async function updateTracking(id: number | string, { status, text }: { status?: string; text?: string }): Promise<Order | null> {
